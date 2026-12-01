@@ -1,0 +1,271 @@
+import { useEffect, useState } from 'preact/hooks';
+import { db, getActiveSession } from '../db/db';
+import type { SessionRecord } from '../domain/session';
+import { formatFr } from '../domain/dates';
+import { decideCuts, markItemDone, parseRef, type CutProposal } from '../domain/schedule';
+import { buildToday, hm, type TodayItem } from '../domain/today';
+import { refLabel } from '../domain/books';
+import { usePlan } from './usePlan';
+import { resumeSession, startSession } from './sessionActions';
+import { InstallCard } from './InstallCard';
+import { daysBetween, localDateOf } from '../domain/dates';
+import { TEST_A_DATE } from '../domain/mocks';
+import { switchScenario } from '../domain/schedule';
+import { canonical } from '../domain/schedule';
+
+export function TodayPage() {
+  const { data, error, update } = usePlan();
+  const [active, setActive] = useState<SessionRecord | undefined>(undefined);
+  useEffect(() => {
+    void db().then(getActiveSession).then(setActive);
+  }, []);
+  if (error) return <p class="report ko">Erreur de lecture des données : {error}</p>;
+  if (!data) return <p class="muted">Chargement…</p>;
+  const { ctx, plan, due, pendingDecisions } = data;
+  const retest = ctx.state.scenario === 'A' && ctx.today > TEST_A_DATE;
+  // Rappel d'export : s'il y a des données et que le dernier export date de plus de N jours (ou jamais).
+  const last = ctx.settings.lastExportAt ? localDateOf(new Date(ctx.settings.lastExportAt), ctx.settings.timeZone) : null;
+  const exportLate = ctx.done.size > 0 && (!last || daysBetween(last, ctx.today) > ctx.settings.exportReminderDays);
+  const view = buildToday(plan, ctx, due);
+  const now = new Date();
+
+  return (
+    <div class="two-col">
+      <div>
+        <section class="card day" aria-label="Journée" data-testid="today-day">
+          <div class="day-line">
+            <strong class="capitalize">{view.dateLabel}</strong>
+            <span class={`chip chip-${view.dayKind}`}>{view.dayLabel}</span>
+          </div>
+          <div class="muted small">
+            {view.availableMinutes > 0 ? `${hm(view.availableMinutes)} disponibles` : 'Aucun temps GMAT prévu'}
+            {view.slots.length ? ` · ${view.slots.map((s) => s.replace('-', '–')).join(' ou ')}` : ''}
+            {view.weekId ? ` · semaine ${view.weekId}` : ''}
+          </div>
+          <div class="muted small">Scénario : {view.scenarioLabel}</div>
+        </section>
+
+        {view.notices.map((n) => (
+          <p key={n} class="notice small">
+            {n}
+          </p>
+        ))}
+
+        <InstallCard />
+        {exportLate && (
+          <p class="notice small" data-testid="export-reminder">
+            {last ? `Dernier export il y a ${daysBetween(last, ctx.today)} jours` : 'Aucune sauvegarde exportée pour l’instant'} : exporte une
+            sauvegarde (onglet Plus) pour ne rien perdre et passer d’un appareil à l’autre.{' '}
+            <a href="#/plus">Exporter</a>
+          </p>
+        )}
+        {pendingDecisions.map((dec) => (
+          <section key={dec.id} class="card resume" data-testid="today-decision">
+            <h2>Décision en attente : mock {dec.n} ({dec.total})</h2>
+            <p class="small">La proposition est à valider ou refuser dans l’onglet Plus.</p>
+            <div class="actions">
+              <a class="btn primary" href="#/plus">
+                Voir la décision
+              </a>
+            </div>
+          </section>
+        ))}
+        {retest && (
+          <section class="card resume" data-testid="today-retest">
+            <h2>Après le test du 9 janv. : retest le 6 févr. ?</h2>
+            <p class="small">Proposition : basculer sur S8-B à S11-B (Hard, chrono strict, mocks 3 à 5) pour un retest le 6 févr.</p>
+            <div class="actions">
+              <button class="btn primary" onClick={() => void update(switchScenario(ctx.state, 'A-retest', ctx.today, now))}>
+                Confirmer la bascule
+              </button>
+            </div>
+          </section>
+        )}
+        {active && (
+          <section class="card resume" data-testid="today-resume">
+            <h2>Séance {active.state === 'paused' ? 'en pause' : 'en cours'}</h2>
+            <p class="small">
+              {active.label} · question {active.current + 1}/{active.refs.length}
+            </p>
+            <div class="actions">
+              <button class="btn primary" onClick={() => void resumeSession(active)}>
+                Reprendre
+              </button>
+            </div>
+          </section>
+        )}
+
+        <ol class="todo" aria-label="À faire aujourd’hui" data-testid="today-list">
+          {view.items.map((it) => (
+            <TodoRow
+              key={it.key}
+              item={it}
+              onStart={
+                it.kind === 'reviews' && it.reviews?.fit.length
+                  ? () => void startSession({ refs: [...new Set(it.reviews!.fit.map((d) => d.entry.ref))], label: 'Révisions J+3 / J+10', review: true })
+                  : it.session?.refs?.length && !it.done
+                  ? () => {
+                      const refs = it.session!.refs!.filter((r) => !ctx.done.has(canonical(r)));
+                      void startSession({ refs, label: it.session!.label, planSessionId: it.session!.id });
+                    }
+                  : undefined
+              }
+              onDone={
+                it.manualDone && it.session
+                  ? (done) => update(markItemDone(ctx.state, it.session!.id, ctx.today, done, now))
+                  : undefined
+              }
+            />
+          ))}
+        </ol>
+      </div>
+
+      <div>
+        {view.proposal ? (
+          <CutCard
+            proposal={view.proposal}
+            onAccept={() => update(decideCuts(ctx, view.proposal!, true, now))}
+            onRefuse={() => update(decideCuts(ctx, view.proposal!, false, now))}
+            late={view.late.map((s) => `${s.label} (${formatFr(s.date!, false)})`)}
+          />
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function TodoRow({ item, onDone, onStart }: { item: TodayItem; onDone?: (done: boolean) => void; onStart?: () => void }) {
+  if (item.kind === 'info') {
+    return (
+      <li class="todo-item info" data-kind="info">
+        <p>{item.title}</p>
+      </li>
+    );
+  }
+  const tag = { reviews: 'Révisions', milestone: 'Jalon', catchup: 'Rattrapage', session: 'Séance', free: 'Temps libre', info: '' }[item.kind];
+  return (
+    <li class={`todo-item ${item.done ? 'done' : ''}`} data-kind={item.kind}>
+      <div class="todo-head">
+        <span class={`chip chip-${item.kind}`}>{tag}</span>
+        {item.minutes > 0 && <span class="muted small">≈ {hm(item.minutes)}</span>}
+      </div>
+      <h2 class="todo-title">{item.title}</h2>
+      {item.detail && <p class="muted small">{item.detail}</p>}
+      {item.why.length > 0 && (
+        <details class="why">
+          <summary>Pourquoi ?</summary>
+          <ul>
+            {item.why.map((w) => (
+              <li key={w}>{w}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+      <div class="actions">
+        {item.kind === 'free' ? null : item.kind !== 'milestone' || item.session?.kind === 'review' ? (
+          onStart ? (
+            <button class="btn primary" onClick={onStart}>
+              {item.kind === 'reviews' ? `Réviser (${item.reviews?.fit.length ?? 0})` : 'Démarrer'}
+            </button>
+          ) : item.session?.kind === 'filter' && !item.session.refs ? (
+            <span class="muted small">Contenu choisi selon tes résultats : compose-la dans l’onglet Séance.</span>
+          ) : null
+        ) : null}
+        {onDone && (
+          <button class="btn" aria-pressed={item.done} onClick={() => onDone(!item.done)}>
+            {item.done ? '✓ Fait' : 'Marquer fait'}
+          </button>
+        )}
+      </div>
+    </li>
+  );
+}
+
+function CutCard(props: { proposal: CutProposal; late: string[]; onAccept: () => void; onRefuse: () => void }) {
+  const { proposal: p } = props;
+  const [busy, setBusy] = useState(false);
+  const run = async (f: () => void | Promise<void>) => {
+    setBusy(true);
+    try {
+      await f();
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section class="card cut" aria-labelledby="cut-title" data-testid="cut-proposal">
+      <h2 id="cut-title">
+        {[
+          p.lateCount > 1 ? `${p.lateCount} séances de retard (${hm(p.lateMinutes)})` : null,
+          p.overflowCount > 0 ? `plan qui déborde de ${hm(p.overflowMinutes)}` : null,
+        ]
+          .filter(Boolean)
+          .join(' · ')
+          .replace(/^p/, 'P')}
+      </h2>
+      {p.lateCount > 1 && (
+        <details class="why">
+          <summary>Séances en retard</summary>
+          <ul>
+            {props.late.map((l) => (
+              <li key={l}>{l}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {p.overflowCount > 0 && (
+        <p class="muted small">
+          {p.overflowCount} séance(s) ne tiennent plus avant la fin du plan, même en remplissant les fins de créneau.
+        </p>
+      )}
+      <p class="small">Proposition, selon l’ordre de coupe (tu acceptes ou tu refuses) :</p>
+      {p.groups.length ? (
+        <ul class="cut-groups">
+          {p.groups.map((g) => (
+            <li key={g.tier}>
+              <strong>
+                {g.tier >= 3 ? Math.floor(g.tier) : g.tier}) {g.label}
+              </strong>{' '}
+              — {g.refs.length ? `${g.refs.length} question${g.refs.length > 1 ? 's' : ''}` : ''}
+              {g.items.length ? `${g.refs.length ? ' + ' : ''}${g.items.length} séance(s) à contenu variable` : ''} (≈ {hm(g.minutes)})
+              {g.refs.length > 0 && <div class="muted small refs">{summarize(g.refs)}</div>}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p class="small">Rien ne peut être coupé pour l’instant.</p>
+      )}
+      {p.unavailable.length > 0 && (
+        <p class="muted small">
+          Indisponible : {p.unavailable.map((u) => u.label).join(' ; ')} ({p.unavailable[0]!.reason}).
+        </p>
+      )}
+      {p.shortfallMinutes > 0 && (
+        <p class="small warn-text">
+          La coupe libère {hm(p.freedMinutes)} sur {hm(p.needMinutes)}. Le reste ({hm(p.shortfallMinutes)}) reste signalé dans le Plan ; il
+          sera de nouveau proposé à la coupe s’il augmente, par exemple quand la section la plus forte sera connue après le mock 1.
+        </p>
+      )}
+      <p class="muted small">Jamais coupés : examens blancs et leur analyse, révisions J+3/J+10, Data Insights, Critical Reasoning.</p>
+      <div class="actions">
+        <button class="btn primary" disabled={busy} onClick={() => run(props.onAccept)}>
+          Accepter la coupe
+        </button>
+        <button class="btn" disabled={busy} onClick={() => run(props.onRefuse)}>
+          {p.lateCount > 1 ? 'Refuser (tout décaler)' : 'Refuser'}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function summarize(refs: string[]): string {
+  const byBook = new Map<string, number[]>();
+  for (const r of refs) {
+    const { book, n } = parseRef(r);
+    byBook.set(book, [...(byBook.get(book) ?? []), n]);
+  }
+  return [...byBook.entries()]
+    .map(([b, ns]) => `${refLabel(`${b}:${ns[0]}`).split(' ')[0]} ${ns.slice(0, 12).join(', ')}${ns.length > 12 ? '…' : ''}`)
+    .join(' · ');
+}

@@ -1,0 +1,37 @@
+{
+  "name": "gmat-coach",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --port 4173 --strictPort",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:guard": "node scripts/copyright-guard.mjs",
+    "test:e2e": "playwright test",
+    "icons": "node scripts/gen-icons.mjs",
+    "check": "npm run typecheck && npm test && npm run build && npm run test:guard && npm run test:e2e",
+    "pack": "node scripts/extract-pack.ts"
+  },
+  "dependencies": {
+    "idb": "8.0.4",
+    "preact": "10.29.8"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@preact/preset-vite": "2.10.6",
+    "@types/node": "24.19.4",
+    "fake-indexeddb": "6.2.8",
+    "typescript": "6.0.3",
+    "vite": "8.4.0",
+    "vite-plugin-pwa": "2.0.0",
+    "vitest": "5.1.2",
+    "workbox-window": "7.4.1"
+  }
+}

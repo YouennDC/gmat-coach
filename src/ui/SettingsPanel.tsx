@@ -1,0 +1,201 @@
+import { useEffect, useState } from 'preact/hooks';
+import { db, getSettings, saveSettings } from '../db/db';
+import { TYPES, type QType } from '../domain/books';
+import { formatFr, isLocalDate } from '../domain/dates';
+import { SECTIONS } from '../domain/mocks';
+import { defaultSettings, type Settings } from '../domain/settings';
+import { onDataChanged } from './platform';
+
+const DAYS = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche'];
+
+/**
+ * Réglages : toutes les données de référence de CLAUDE.md sont modifiables ici (hypothèses réglables).
+ * Chaque champ est validé et enregistré à la sortie du champ ; une valeur invalide est refusée avec la raison.
+ */
+export function SettingsPanel() {
+  const [s, setS] = useState<Settings | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState<string | null>(null);
+  const load = async () => setS(await getSettings(await db()));
+  useEffect(() => {
+    void load();
+    return onDataChanged(() => void load());
+  }, []);
+  if (!s) return null;
+
+  const save = async (next: Settings, what: string) => {
+    await saveSettings(await db(), next);
+    setS(next);
+    setError(null);
+    setSaved(what);
+  };
+
+  /** Champ numérique : bornes, entier ou non, conversion (ex. pourcentage), règle supplémentaire. */
+  const num = (
+    label: string,
+    value: number,
+    apply: (v: number) => Settings,
+    opts: { min: number; max: number; int?: boolean; scale?: number; check?: (v: number) => string | null; unit?: string; testid?: string },
+  ) => {
+    const scale = opts.scale ?? 1;
+    return (
+      <label class="field">
+        <span>
+          {label}
+          {opts.unit ? ` (${opts.unit})` : ''}
+        </span>
+        <input
+          type="text"
+          inputMode="decimal"
+          value={String(Math.round(value * scale * 100) / 100).replace('.', ',')}
+          data-testid={opts.testid}
+          onChange={(e) => {
+            const raw = (e.target as HTMLInputElement).value.replace(',', '.').trim();
+            const v = Number(raw);
+            const why =
+              raw === '' || !Number.isFinite(v)
+                ? 'un nombre est attendu'
+                : opts.int && !Number.isInteger(v)
+                  ? 'un nombre entier est attendu'
+                  : v < opts.min || v > opts.max
+                    ? `entre ${opts.min} et ${opts.max}`
+                    : opts.check?.(v) ?? null;
+            if (why) {
+              setError(`${label} : ${why}. Valeur non enregistrée.`);
+              (e.target as HTMLInputElement).value = String(Math.round(value * scale * 100) / 100).replace('.', ',');
+              return;
+            }
+            void save(apply(v / scale), label);
+          }}
+        />
+      </label>
+    );
+  };
+  const ends5 = (v: number) => (v % 10 === 5 ? null : 'un score GMAT finit par 5');
+  const t = s.thresholds;
+
+  return (
+    <details class="card" data-testid="settings">
+      <summary>
+        <h2 class="inline">Réglages</h2>
+      </summary>
+      <p class="muted small">Valeurs de départ = données de CLAUDE.md. Ce sont des hypothèses réglables ; chaque champ s’enregistre à la sortie.</p>
+      {error && (
+        <p class="report ko small" role="alert" data-testid="settings-error">
+          {error}
+        </p>
+      )}
+      {saved && !error && (
+        <p class="muted small" role="status">
+          Enregistré : {saved}.
+        </p>
+      )}
+
+      <h3>Cibles par question</h3>
+      <div class="grid-4">
+        {(Object.keys(TYPES) as QType[]).map((k) =>
+          num(TYPES[k].label, s.targetSec[k], (v) => ({ ...s, targetSec: { ...s.targetSec, [k]: v } }), { min: 30, max: 600, int: true, unit: 's', testid: `target-${k}` }),
+        )}
+        {num('Lecture RC (1re question)', s.rcReadBonusSec, (v) => ({ ...s, rcReadBonusSec: v }), { min: 0, max: 600, int: true, unit: 's' })}
+        {num('Ligne au carnet au-delà de', s.slowLogSec, (v) => ({ ...s, slowLogSec: v }), { min: 30, max: 900, int: true, unit: 's' })}
+      </div>
+
+      <h3>Emploi du temps</h3>
+      <div class="week-grid">
+        {([1, 2, 3, 4, 5, 6, 7] as const).map((d) => (
+          <div key={d} class="day-row">
+            <span class="day-name">{DAYS[d - 1]}</span>
+            {num(
+              'Minutes GMAT',
+              s.week[d].minutes,
+              (v) => ({ ...s, week: { ...s.week, [d]: { ...s.week[d], minutes: v } } }),
+              { min: 0, max: 600, int: true, testid: `day-${d}` },
+            )}
+            <label class="check small">
+              <input
+                type="checkbox"
+                checked={s.week[d].reviewsOnly}
+                onChange={(e) => void save({ ...s, week: { ...s.week, [d]: { ...s.week[d], reviewsOnly: (e.target as HTMLInputElement).checked } } }, `${DAYS[d - 1]} : révisions seulement`)}
+              />
+              Révisions J+3/J+10 seulement
+            </label>
+          </div>
+        ))}
+      </div>
+
+      <h3>Jours sans GMAT</h3>
+      <ul class="small">
+        {s.blackout.map((d) => (
+          <li key={d}>
+            {formatFr(d)}{' '}
+            <button class="btn link" onClick={() => void save({ ...s, blackout: s.blackout.filter((x) => x !== d) }, `jour retiré (${d})`)}>
+              retirer
+            </button>
+          </li>
+        ))}
+      </ul>
+      <label class="field">
+        <span>Ajouter un jour</span>
+        <input
+          type="date"
+          onChange={(e) => {
+            const v = (e.target as HTMLInputElement).value;
+            if (isLocalDate(v) && !s.blackout.includes(v)) void save({ ...s, blackout: [...s.blackout, v].sort() }, `jour ajouté (${v})`);
+            (e.target as HTMLInputElement).value = '';
+          }}
+        />
+      </label>
+
+      <h3>Seuils de décision</h3>
+      <div class="grid-4">
+        {num('Mock 1 : A probable dès', t.mock1.scenarioA, (v) => ({ ...s, thresholds: { ...t, mock1: { ...t.mock1, scenarioA: v } } }), {
+          min: 215, max: 805, int: true, check: (v) => ends5(v) ?? (v <= t.mock1.keepFeb ? `au-dessus de ${t.mock1.keepFeb}` : null), testid: 'th-m1-a',
+        })}
+        {num('Mock 1 : garder le 6 févr. dès', t.mock1.keepFeb, (v) => ({ ...s, thresholds: { ...t, mock1: { ...t.mock1, keepFeb: v } } }), {
+          min: 215, max: 805, int: true, check: (v) => ends5(v) ?? (v >= t.mock1.scenarioA ? `sous ${t.mock1.scenarioA}` : null),
+        })}
+        {num('Mock 2 : test le 9 janv. dès', t.mock2.test, (v) => ({ ...s, thresholds: { ...t, mock2: { ...t.mock2, test: v } } }), {
+          min: 215, max: 805, int: true, check: (v) => ends5(v) ?? (v <= t.mock2.safety ? `au-dessus de ${t.mock2.safety}` : null),
+        })}
+        {num('Mock 2 : « A sécurité » dès', t.mock2.safety, (v) => ({ ...s, thresholds: { ...t, mock2: { ...t.mock2, safety: v } } }), {
+          min: 215, max: 805, int: true, check: (v) => ends5(v) ?? (v >= t.mock2.test ? `sous ${t.mock2.test}` : null),
+        })}
+        {num('Progression minimale mock 1 → 2', t.minProgress, (v) => ({ ...s, thresholds: { ...t, minProgress: v } }), { min: 0, max: 200, int: true, unit: 'points' })}
+        {num('Section « très en dessous »', t.weakSectionGap, (v) => ({ ...s, thresholds: { ...t, weakSectionGap: v } }), { min: 1, max: 30, int: true, unit: 'points' })}
+        {num('Écart déclenchant la part du temps', t.sectionGapForShift, (v) => ({ ...s, thresholds: { ...t, sectionGapForShift: v } }), { min: 0, max: 30, int: true, unit: 'points' })}
+        {num('Transfert de part du temps', t.shareShift, (v) => ({ ...s, thresholds: { ...t, shareShift: v } }), { min: 0, max: 50, scale: 100, unit: 'points de %' })}
+      </div>
+
+      <h3>Règle 70/50</h3>
+      <div class="grid-4">
+        {num('Niveau suivant dès', s.rules.levelUp, (v) => ({ ...s, rules: { ...s.rules, levelUp: v } }), {
+          min: 1, max: 100, scale: 100, unit: '%', check: (v) => (v / 100 <= s.rules.backToCourse ? 'au-dessus du seuil de retour au cours' : null),
+        })}
+        {num('Retour au cours sous', s.rules.backToCourse, (v) => ({ ...s, rules: { ...s.rules, backToCourse: v } }), {
+          min: 0, max: 99, scale: 100, unit: '%', check: (v) => (v / 100 >= s.rules.levelUp ? 'sous le seuil de niveau suivant' : null),
+        })}
+        {num('Séances consécutives pour monter', s.rules.levelUpSessions, (v) => ({ ...s, rules: { ...s.rules, levelUpSessions: v } }), { min: 1, max: 5, int: true })}
+        {num('Questions minimum par séance', s.rules.minQuestionsForRule, (v) => ({ ...s, rules: { ...s.rules, minQuestionsForRule: v } }), { min: 1, max: 30, int: true })}
+      </div>
+
+      <h3>Divers</h3>
+      <div class="grid-4">
+        {num('Rappel d’export après', s.exportReminderDays, (v) => ({ ...s, exportReminderDays: v }), { min: 1, max: 60, int: true, unit: 'jours' })}
+      </div>
+      <p class="muted small">
+        Part du temps actuelle : {SECTIONS.map((x) => `${x.label} ${Math.round(s.timeShare[x.section] * 100)} %`).join(' · ')} (ajustée par les
+        décisions de mock).
+      </p>
+      <button
+        class="btn"
+        onClick={() => {
+          if (!window.confirm('Revenir à toutes les valeurs par défaut ? (La part du temps, « École prioritaire (deadline 15 janv.) » et la date du dernier export sont conservés.)')) return;
+          const d = defaultSettings();
+          void save({ ...d, timeShare: s.timeShare, schoolPriority: s.schoolPriority, lastExportAt: s.lastExportAt }, 'valeurs par défaut');
+        }}
+      >
+        Revenir aux valeurs par défaut
+      </button>
+    </details>
+  );
+}

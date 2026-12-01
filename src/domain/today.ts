@@ -1,0 +1,269 @@
+// « Aujourd'hui » : ce qu'il faut faire maintenant, dans l'ordre, avec le pourquoi.
+// Priorité (CLAUDE.md) : révisions dues → jalon du jour → séance du plan.
+// Le renfort sur notion faible et le calcul mental arrivent en V2.
+
+import { BOOKS, TYPES } from './books.ts';
+import { compareLocal, daysBetween, formatFr, isoWeekday, type LocalDate } from './dates.ts';
+import { weeksFor, SCENARIO_LABEL, type Timed } from './plan.ts';
+import { REVIEW_RESERVE_MIN, planCapacity, parseRef, proposeCuts, type CutProposal, type PlanContext, type PlanResult, type PlannedSession } from './schedule.ts';
+import { fitReviews, type DueReview } from './log.ts';
+
+export type TodayKind = 'reviews' | 'milestone' | 'catchup' | 'session' | 'free' | 'info';
+
+export interface TodayItem {
+  key: string;
+  kind: TodayKind;
+  title: string;
+  detail: string;
+  minutes: number;
+  why: string[];
+  /** Lien vers une séance (démarrable en V1.3). */
+  session?: PlannedSession;
+  /** Révisions : ce qui tient aujourd'hui et ce qui est reporté. */
+  reviews?: { fit: DueReview[]; carried: DueReview[]; budget: number };
+  /** Peut être coché « Fait » à la main (cours, analyse, jalon, relecture). */
+  manualDone: boolean;
+  done: boolean;
+}
+
+export interface TodayView {
+  date: LocalDate;
+  dateLabel: string;
+  dayKind: 'remote' | 'onsite' | 'weekend' | 'blackout';
+  dayLabel: string;
+  availableMinutes: number;
+  slots: string[];
+  weekId: string | null;
+  scenarioLabel: string;
+  items: TodayItem[];
+  late: PlannedSession[];
+  proposal: CutProposal | null;
+  /** Avertissements globaux (pack absent, séances hors délai…). */
+  notices: string[];
+}
+
+const TIMED: Record<Timed, string> = {
+  none: 'sans chrono',
+  blocks: 'chrono par blocs de 10',
+  strict: 'chrono strict',
+};
+
+const DAY_LABEL = { remote: 'Télétravail', onsite: 'Sur site', weekend: 'Week-end', blackout: 'Pas de GMAT' } as const;
+
+export function hm(min: number): string {
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return m ? `${h} h ${String(m).padStart(2, '0')}` : `${h} h`;
+}
+
+function refsSummary(refs: string[]): string {
+  if (!refs.length) return '';
+  const { book } = parseRef(refs[0]!);
+  const nums = refs.map((r) => parseRef(r).n);
+  const contiguous = nums.every((n, i) => i === 0 || n === nums[i - 1]! + 1);
+  const short = BOOKS[book].short;
+  if (contiguous) return `${short} ${nums[0]}${nums.length > 1 ? `–${nums.at(-1)}` : ''}`;
+  return `${short} ${nums.slice(0, 6).join(', ')}${nums.length > 6 ? '…' : ''}`;
+}
+
+function sessionDetail(s: PlannedSession): string {
+  const parts: string[] = [];
+  if (s.refs) parts.push(`${s.count} question${s.count > 1 ? 's' : ''} · ${refsSummary(s.refs)}`);
+  else if (s.count) parts.push(`${s.count} questions (choisies au démarrage)`);
+  if (s.type) parts.push(TYPES[s.type].label);
+  parts.push(TIMED[s.timed]);
+  return parts.join(' · ');
+}
+
+export function buildToday(plan: PlanResult, ctx: PlanContext, due: DueReview[] = []): TodayView {
+  const { today, settings, state } = ctx;
+  const wd = isoWeekday(today) as 1 | 2 | 3 | 4 | 5 | 6 | 7;
+  const day = settings.week[wd];
+  const blackout = settings.blackout.includes(today);
+  const dayKind = blackout ? 'blackout' : day.kind;
+  const week = weeksFor(state.scenario).find((w) => compareLocal(today, w.start) >= 0 && compareLocal(today, w.end) <= 0);
+  const items: TodayItem[] = [];
+  const notices: string[] = [];
+
+  if (!ctx.catalog) notices.push('Pack privé non importé : les filtres par notion ne sont pas résolus (onglet Plus).');
+
+  // 1. Révisions J+3 / J+10 : en premier, jamais coupées. Budget : la journée entière les jours
+  //    sur site (lun., mer.), sinon le temps laissé libre par les séances du plan (fin de créneau).
+  const capacityToday = blackout ? 0 : planCapacity(today, settings, ctx.reviewDays);
+  const plannedToday = plan.sessions.filter((s) => s.date === today && !s.fixedDate).reduce((sum, s) => sum + s.minutes, 0);
+  // Jours de télétravail avec des révisions dues : 15 min réservées (le plan en tient compte).
+  const reserve = !blackout && day.kind === 'remote' && due.length > 0 ? REVIEW_RESERVE_MIN : 0;
+  const reviewBudget = blackout ? 0 : day.reviewsOnly ? day.minutes : reserve + Math.max(0, capacityToday - plannedToday);
+  const fitted = fitReviews(due, reviewBudget);
+  if (due.length > 0) {
+    const late = due.filter((d) => d.late > 0).length;
+    const why = [
+      'Les révisions J+3 et J+10 passent en premier et ne sont jamais coupées.',
+      day.reviewsOnly
+        ? `Jour sur site : ${hm(day.minutes)} réservées aux révisions.`
+        : reserve
+          ? `Télétravail : ${REVIEW_RESERVE_MIN} min réservées aux révisions${reviewBudget > reserve ? `, plus ${hm(reviewBudget - reserve)} laissées libres par le plan` : ''}.`
+          : `Temps laissé libre par les séances du plan aujourd’hui : ${hm(reviewBudget)}.`,
+      `Ordre : de la plus ancienne à la plus récente${late ? ` (${late} en retard)` : ''}. Rien n’est jamais supprimé.`,
+    ];
+    if (fitted.carried.length) {
+      why.push(
+        `Reportées : ${fitted.carried.map((d) => `${refsSummary([d.entry.ref])} (${d.step}, due le ${formatFr(d.due, false)})`).join(' ; ')}.`,
+      );
+    }
+    items.push({
+      key: 'reviews',
+      kind: 'reviews',
+      title: `Révisions J+3 / J+10 : ${due.length} due${due.length > 1 ? 's' : ''}`,
+      detail: `${fitted.fit.length} tiennent aujourd’hui (≈ ${hm(fitted.fitMinutes)})${fitted.carried.length ? ` · ${fitted.carried.length} reportée${fitted.carried.length > 1 ? 's' : ''}` : ''}`,
+      minutes: fitted.fitMinutes,
+      why,
+      reviews: { ...fitted, budget: reviewBudget },
+      manualDone: false,
+      done: false,
+    });
+  }
+
+  // 2. Jalons du jour (mock, analyse, test, relecture), puis échéances proches.
+  const dated = plan.sessions
+    .filter((s) => s.fixedDate)
+    .sort((a, b) => Number(a.fixedDate !== today) - Number(b.fixedDate !== today));
+  for (const s of dated) {
+    if (!s.fixedDate) continue;
+    const isMilestone = s.kind === 'milestone';
+    const d = plan.doneDate(s);
+    // Un rappel reste affiché jusqu'à ce qu'il soit coché (et encore le jour où il l'est).
+    const pending = d === null || d === today;
+    const reminder =
+      isMilestone &&
+      pending &&
+      ((s.remind === 'until-done' && compareLocal(today, s.fixedDate) >= 0) ||
+        (s.remind === 'before-deadline' && compareLocal(today, s.fixedDate) <= 0));
+    if (isMilestone ? !reminder : s.fixedDate !== today) continue;
+    if (s.kind === 'filter') continue; // séance à date fixe : traitée avec les séances
+    const why: string[] = [];
+    if (s.remind === 'until-done') {
+      why.push('Rappel affiché chaque jour jusqu’à ce que tu le coches.');
+    } else if (isMilestone) {
+      const left = daysBetween(today, s.fixedDate);
+      why.push(`Plan ${s.week} : à faire au plus tard le ${formatFr(s.fixedDate, false)}.`);
+      why.push(left === 0 ? 'Échéance aujourd’hui.' : `Échéance dans ${left} jour${left > 1 ? 's' : ''}.`);
+    } else {
+      why.push(`Plan ${s.week} : jalon prévu le ${formatFr(s.fixedDate, false)}.`);
+    }
+    if (s.protected && !isMilestone) why.push('Élément protégé : jamais coupé.');
+    const item = itemNote(s);
+    if (item) why.push(item);
+    items.push({
+      key: s.id,
+      kind: 'milestone',
+      title: s.label,
+      detail: s.kind === 'mock' || s.kind === 'test' ? 'Saisie des scores en V1.5' : s.minutes ? hm(s.minutes) : 'À cocher une fois fait',
+      minutes: s.minutes,
+      why,
+      session: s,
+      manualDone: s.kind !== 'mock' && s.kind !== 'test',
+      done: d !== null,
+    });
+  }
+
+  // 3. Rattrapage (une seule séance en retard) puis séances du plan du jour.
+  const proposal = proposeCuts(plan, ctx);
+  if (plan.late.length === 1) {
+    const s = plan.late[0]!;
+    items.push({
+      key: `late-${s.id}`,
+      kind: 'catchup',
+      title: `Rattrapage : ${s.label}`,
+      detail: sessionDetail(s),
+      minutes: s.minutes,
+      why: [
+        `Séance prévue le ${formatFr(s.date!, false)} et pas encore faite.`,
+        'Une seule séance de retard : on la rattrape avant la séance du jour, sans couper.',
+      ],
+      session: s,
+      manualDone: !s.refs,
+      done: false,
+    });
+  }
+  const capacity = capacityToday;
+  for (const s of plan.sessions) {
+    if (s.date !== today || s.kind === 'mock' || s.kind === 'test' || s.kind === 'analysis' || s.kind === 'milestone') continue;
+    if (s.fixedDate && s.kind === 'review') continue; // déjà listé avec les jalons
+    const why = [
+      `Plan ${s.week}${week && week.id !== s.week ? ' (reportée)' : ''} : ${s.label}${s.of > 1 ? `, séance ${s.index}/${s.of}` : ''}.`,
+      `${DAY_LABEL[dayKind]} : ${hm(capacity)} prévues pour le plan aujourd’hui ; cette séance ≈ ${hm(s.minutes)} (20 min de notion + résolution + revue au moins aussi longue).`,
+      `Phase : ${TIMED[s.timed]}.`,
+    ];
+    if (s.carried) why.push('Séance décalée depuis sa semaine d’origine (capacité dépassée ou rattrapage).');
+    if (s.protected) why.push(`${s.type ? TYPES[s.type].section === 'DI' ? 'Data Insights' : 'Critical Reasoning' : 'Élément'} : jamais coupé.`);
+    const note = itemNote(s);
+    if (note) why.push(note);
+    items.push({
+      key: s.id,
+      kind: 'session',
+      title: s.label,
+      detail: sessionDetail(s),
+      minutes: s.minutes,
+      why,
+      session: s,
+      manualDone: !s.refs,
+      done: plan.isDone(s),
+    });
+  }
+
+  // Fin de créneau : le temps qui reste sert aux révisions J+3/J+10 ou au calcul mental.
+  const planned = plan.sessions
+    .filter((s) => s.date === today && !s.fixedDate)
+    .reduce((sum, s) => sum + s.minutes, 0);
+  // Ce que les révisions prennent au-delà des 15 min réservées sort du temps laissé libre.
+  const free = capacity - planned - (day.reviewsOnly ? 0 : Math.max(0, fitted.fitMinutes - reserve));
+  if (capacity > 0 && planned > 0 && free >= 10) {
+    items.push({
+      key: 'free',
+      kind: 'free',
+      title: `Fin de créneau : ${hm(free)}`,
+      detail: due.length ? 'Calcul mental (générateurs, V2)' : 'Révisions J+3 / J+10 (aucune due) ou calcul mental (générateurs, V2)',
+      minutes: free,
+      why: [`${hm(capacity)} prévues pour le plan aujourd’hui, ${hm(planned)} de séances : il reste ${hm(free)}.`],
+      manualDone: false,
+      done: false,
+    });
+  }
+
+  // Message du jour s'il n'y a aucun travail prévu (les rappels de réservation ne comptent pas).
+  const hasWork = items.some((i) => i.kind !== 'milestone' || !i.session?.remind);
+  if (!hasWork) {
+    const msg = blackout
+      ? 'Pas de GMAT aujourd’hui (24–25 déc.).'
+      : day.reviewsOnly
+        ? 'Jour sur site : 45 min maximum, réservées aux révisions J+3 / J+10. Aucune révision due aujourd’hui.'
+        : 'Rien de prévu aujourd’hui.';
+    items.push({ key: 'info', kind: 'info', title: msg, detail: '', minutes: 0, why: [], manualDone: false, done: false });
+  }
+
+  if (plan.overflow.length) {
+    const min = plan.overflow.reduce((s, x) => s + x.minutes, 0);
+    notices.push(`${plan.overflow.length} séance(s) (${hm(min)}) ne tiennent plus avant la fin du plan : voir l’onglet Plan.`);
+  }
+
+  return {
+    date: today,
+    dateLabel: formatFr(today),
+    dayKind,
+    dayLabel: DAY_LABEL[dayKind],
+    availableMinutes: blackout ? 0 : day.minutes,
+    slots: blackout ? [] : day.slots,
+    weekId: week?.id ?? null,
+    scenarioLabel: SCENARIO_LABEL[state.scenario],
+    items,
+    late: plan.late,
+    proposal,
+    notices,
+  };
+}
+
+function itemNote(s: PlannedSession): string | null {
+  return s.kind === 'filter' && !s.refs ? 'Contenu choisi au démarrage de la séance, selon tes résultats.' : null;
+}
