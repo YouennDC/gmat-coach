@@ -14,6 +14,7 @@ import {
   getSettings,
   getLogEntries,
   getFlags,
+  getCards,
   getSession,
   setLogDoubtful,
   syncLogDb,
@@ -39,6 +40,8 @@ import {
 import { GenView } from './GenView';
 import { flagGenerated, unflag } from './flagActions';
 import { DrillPage } from './DrillPage';
+import { RulesBrief } from './LearningViews';
+import { pickRules, type RuleCard } from '../domain/learning';
 import { DRILL_MODULES } from '../gen/drill';
 import { excludedIds, type Flag } from '../domain/flags';
 import { markItemDone } from '../domain/schedule';
@@ -96,8 +99,13 @@ export function SessionPage() {
   const [finished, setFinished] = useState<SessionRecord | null>(null);
   // Sous-écran Entraîneur (#/seance/entraineur) : accessible sans pack, même pendant une séance en pause.
   const [drill, setDrill] = useState(isDrillHash);
+  // Un autre lien vers l'entraîneur (ex. « Refaire » → modules imposés) recrée l'écran.
+  const [hash, setHash] = useState(location.hash);
   useEffect(() => {
-    const onHash = () => setDrill(isDrillHash());
+    const onHash = () => {
+      setDrill(isDrillHash());
+      setHash(location.hash);
+    };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
@@ -118,6 +126,7 @@ export function SessionPage() {
   if (drill && !env?.session?.state?.startsWith('in-progress'))
     return (
       <DrillPage
+        key={hash}
         onExit={() => {
           location.hash = '#/seance';
           void load();
@@ -390,6 +399,9 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
   const [showCalc, setShowCalc] = useState(false);
   /** Question marquée douteuse après la correction (affichage). */
   const [doubtful, setDoubtful] = useState<string | null>(null);
+  /** « Tes 3 règles » (V2.2a) : rappel avant la 1re question, pour les types de la séance. */
+  const [brief, setBrief] = useState<{ rules: RuleCard[]; types: QType[] } | null>(null);
+  const [briefHidden, setBriefHidden] = useState(false);
   const [, force] = useState(0);
   const wake = useWakeLock(true);
 
@@ -412,6 +424,11 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
         }),
       );
       setInfo(list);
+      if (!rec.review && Object.keys(rec.answers).length === 0) {
+        const types = [...new Set(list.map((x) => x.type))];
+        const [log, cards] = await Promise.all([getLogEntries(d), getCards(d)]);
+        setBrief({ rules: pickRules(log, cards, types, todayLocal(new Date(), settings.timeZone)), types });
+      }
     })();
     const t = setInterval(() => force((x) => x + 1), 250);
     const onVis = () => {
@@ -603,6 +620,9 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
       </div>
 
       <div class="player-body">
+        {brief && !briefHidden && i === 0 && !feedback && Object.keys(rec.answers).length === 0 && (
+          <RulesBrief rules={brief.rules} types={brief.types} onHide={() => setBriefHidden(true)} />
+        )}
         {cur.type === 'RC' && cur.passage && (
           <p class="small" data-testid="passage">
             Passage {refLabel(`${cur.passage.split('-')[0]}`)}–{cur.passage.split('-')[1]}

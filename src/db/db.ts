@@ -14,14 +14,16 @@ import { uuid } from '../domain/session.ts';
 import { SPLIT_DUPLICATES, TYPES, rangeOf } from '../domain/books.ts';
 import type { DrillRecord } from '../domain/drills.ts';
 import type { Flag } from '../domain/flags.ts';
+import type { Card } from '../domain/learning.ts';
 import type { LocalDate } from '../domain/dates.ts';
 
 export const DB_NAME = 'gmat-coach';
 /** v1 (V1.1) : questions, meta, settings. v2 (V1.2) : plan. v3 (V1.3) : attempts, sessions.
  *  v4 (V1.4) : logEntries. v5 (V1.5) : mocks, decisions. v6 (V1.6) : tombstones.
  *  v7 (V2.1a) : VRv 239 / OG 741 séparées dans le pack déjà importé (aucun nouveau store).
- *  v8 (V2.1e) : drills (réponses de l'entraîneur), flags (questions douteuses). */
-export const DB_VERSION = 8;
+ *  v8 (V2.1e) : drills (réponses de l'entraîneur), flags (questions douteuses).
+ *  v9 (V2.2a) : cards (« Mes règles », répétition espacée). */
+export const DB_VERSION = 9;
 
 export interface DeviceInfo {
   key: 'device';
@@ -99,6 +101,10 @@ export interface CoachDB extends DBSchema {
     key: string;
     value: Flag;
   };
+  cards: {
+    key: string;
+    value: Card;
+  };
 }
 
 export type Db = IDBPDatabase<CoachDB>;
@@ -151,7 +157,10 @@ export function openCoachDb(name: string = DB_NAME, version: number = DB_VERSION
         d.createIndex('by-module', 'module');
         db.createObjectStore('flags', { keyPath: 'id' });
       }
-      // if (oldVersion < 9) { … } : prochaines migrations ici.
+      if (oldVersion < 9 && version >= 9) {
+        db.createObjectStore('cards', { keyPath: 'id' });
+      }
+      // if (oldVersion < 10) { … } : prochaines migrations ici.
     },
   });
 }
@@ -431,7 +440,7 @@ export async function eraseRecord(db: Db, store: Erasable, key: string, now: Dat
 // ---------------------------------------------------------------------------
 
 export async function readAllData(db: Db): Promise<BackupData> {
-  const [attempts, sessions, logEntries, mocks, decisions, plan, settings, tombstones, drills, flags] = await Promise.all([
+  const [attempts, sessions, logEntries, mocks, decisions, plan, settings, tombstones, drills, flags, cards] = await Promise.all([
     db.getAll('attempts'),
     db.getAll('sessions'),
     db.getAll('logEntries'),
@@ -442,15 +451,17 @@ export async function readAllData(db: Db): Promise<BackupData> {
     db.getAll('tombstones'),
     db.getAll('drills'),
     db.getAll('flags'),
+    db.getAll('cards'),
   ]);
-  return { attempts, sessions, logEntries, mocks, decisions, plan: plan ?? null, settings: settings ?? null, tombstones, drills, flags };
+  return { attempts, sessions, logEntries, mocks, decisions, plan: plan ?? null, settings: settings ?? null, tombstones, drills, flags, cards };
 }
 
 /** Remplace les données personnelles par le résultat d'une fusion, en une seule transaction (le pack n'est pas touché). */
 export async function writeAllData(db: Db, data: BackupData): Promise<void> {
-  const stores = ['attempts', 'sessions', 'logEntries', 'mocks', 'decisions', 'plan', 'settings', 'tombstones', 'drills', 'flags'] as const;
+  const stores = ['attempts', 'sessions', 'logEntries', 'mocks', 'decisions', 'plan', 'settings', 'tombstones', 'drills', 'flags', 'cards'] as const;
   const tx = db.transaction([...stores], 'readwrite');
-  for (const s of ['sessions', 'logEntries', 'mocks', 'decisions', 'tombstones', 'flags'] as const) await tx.objectStore(s).clear();
+  for (const s of ['sessions', 'logEntries', 'mocks', 'decisions', 'tombstones', 'flags', 'cards'] as const) await tx.objectStore(s).clear();
+  for (const x of data.cards) await tx.objectStore('cards').put(x);
   // Tentatives et réponses de l'entraîneur : ajout seul, on n'efface jamais.
   const existing = new Set(await tx.objectStore('attempts').getAllKeys());
   for (const a of data.attempts) if (!existing.has(a.id)) await tx.objectStore('attempts').put(a);
@@ -490,6 +501,14 @@ export async function putFlag(db: Db, f: Flag): Promise<void> {
   await tx.objectStore('flags').put(f);
   await tx.objectStore('tombstones').delete(`flags:${f.id}`);
   await tx.done;
+}
+
+export function getCards(db: Db): Promise<Card[]> {
+  return db.getAll('cards');
+}
+
+export async function putCard(db: Db, c: Card): Promise<void> {
+  await db.put('cards', c);
 }
 
 /** Ligne de carnet d'une tentative : marque ou démarque « douteuse ». */

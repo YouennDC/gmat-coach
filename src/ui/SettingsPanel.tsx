@@ -199,6 +199,21 @@ export function SettingsPanel() {
         )}
       </div>
 
+      <h3>Mes règles (répétition espacée)</h3>
+      <p class="muted small">Intervalle de chaque boîte, en jours : « Je savais » fait passer à la boîte suivante, « À revoir » renvoie à la boîte 1.</p>
+      <div class="grid-4">
+        {s.cardIntervals.map((v, k) =>
+          num(`Boîte ${k + 1}`, v, (x) => ({ ...s, cardIntervals: s.cardIntervals.map((y, j) => (j === k ? x : y)) }), {
+            min: 1,
+            max: 365,
+            int: true,
+            unit: 'j',
+            testid: `card-interval-${k + 1}`,
+            check: (x) => (k > 0 && x < s.cardIntervals[k - 1]! ? 'pas plus court que la boîte précédente' : k < s.cardIntervals.length - 1 && x > s.cardIntervals[k + 1]! ? 'pas plus long que la boîte suivante' : null),
+          }),
+        )}
+      </div>
+
       <h3>Divers</h3>
       <div class="grid-4">
         {num('Rappel d’export après', s.exportReminderDays, (v) => ({ ...s, exportReminderDays: v }), { min: 1, max: 60, int: true, unit: 'jours' })}

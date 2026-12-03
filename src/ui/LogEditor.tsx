@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { db, putLogEntry } from '../db/db';
 import { CAUSES, TRAPS, entryLabel, missingRule, stepLabel, type Cause, type LogEntry, type Trap } from '../domain/log';
+import { buildDiagnostic } from './diagnostic';
+import { copyText } from './flagActions';
 
 /** Délai sans frappe avant l'enregistrement automatique d'un champ libre. */
 export const AUTOSAVE_MS = 1000;
@@ -14,6 +16,7 @@ type TextField = 'broke' | 'rule' | 'trapOther';
  */
 export function LogEditor({ entry, onChange, compact }: { entry: LogEntry; onChange?: (e: LogEntry) => void; compact?: boolean }) {
   const [e, setE] = useState(entry);
+  const [diag, setDiag] = useState<'ok' | 'ko' | null>(null);
   // Toujours partir de la dernière version (deux saisies rapprochées ne s'écrasent pas).
   const latest = useRef(entry);
   const save = async (patch: Partial<LogEntry>) => {
@@ -123,6 +126,20 @@ export function LogEditor({ entry, onChange, compact }: { entry: LogEntry; onCha
       <p class="muted small">
         {e.date} · J+3 {e.j3DoneAt ? `fait le ${e.j3DoneAt}` : 'à faire'} · J+10 {e.j10DoneAt ? `fait le ${e.j10DoneAt}` : 'à faire'} · {stepLabel(e)}
       </p>
+      <div class="doubt-row">
+        <button
+          class="btn link small"
+          data-testid="diagnostic"
+          onClick={async () => setDiag((await copyText(await buildDiagnostic(e))) ? 'ok' : 'ko')}
+        >
+          Préparer un diagnostic IA
+        </button>
+        {diag && (
+          <span class="small" role="status" data-testid="diagnostic-status">
+            {diag === 'ok' ? 'Copié : ajoute l’énoncé et colle dans Claude.' : 'Copie impossible ici.'}
+          </span>
+        )}
+      </div>
     </article>
   );
 }

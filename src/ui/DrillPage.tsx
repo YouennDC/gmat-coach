@@ -43,6 +43,12 @@ export function MathText({ text }: { text: string }) {
   );
 }
 
+function forcedModules(): DrillModule[] | null {
+  const m = /[?&]modules=([a-z,]+)/.exec(location.hash);
+  const list = (m?.[1] ?? '').split(',').filter((x): x is DrillModule => (DRILL_MODULES as string[]).includes(x));
+  return list.length ? list : null;
+}
+
 interface Run {
   id: string;
   mode: DrillMode;
@@ -78,6 +84,8 @@ export function DrillPage({ onExit }: { onExit: () => void }) {
   const inputRef = useRef<HTMLInputElement>(null);
   /** Fin de séance en cours (le Sprint se termine pendant un rafraîchissement : une seule fois). */
   const ending = useRef(false);
+  /** « Refaire » (V2.2a) : modules imposés par le lien (#/seance/entraineur?modules=pct,frac), sans toucher aux réglages. */
+  const [forced] = useState(forcedModules);
   useWakeLock(!!run);
 
   const load = async () => {
@@ -115,9 +123,9 @@ export function DrillPage({ onExit }: { onExit: () => void }) {
   /** Question suivante : reprise due, sinon module tiré au sort (pondéré par la réussite). */
   const nextQuestion = (r: Pick<Run, 'count' | 'retries'>, s: Settings): { cur: Run['cur']; retries: Retry[]; count: number } => {
     const count = r.count + 1;
-    const due = dueRetry(r.retries, count, s.drill.selected);
+    const due = dueRetry(r.retries, count, forced ?? s.drill.selected);
     if (due) return { cur: { q: regenerateDrill(due.retry.ref), retry: true, t0: performance.now() }, retries: due.rest, count };
-    const m = chooseModule(s.drill.selected, (x) => accuracyOf(kept, x), Math.random());
+    const m = chooseModule(forced ?? s.drill.selected, (x) => accuracyOf(kept, x), Math.random());
     const q = generateDrill(m, s.drill.levels[m] ?? 1, freshSeed())!;
     return { cur: { q, retry: false, t0: performance.now() }, retries: r.retries, count };
   };
@@ -348,11 +356,17 @@ export function DrillPage({ onExit }: { onExit: () => void }) {
       )}
       <section class="card">
         <h2>Calcul mental (entraîneur)</h2>
+        {forced && (
+          <p class="small notice" data-testid="drill-forced">
+            Variantes : {forced.map((m) => DRILL_LABEL[m]).join(' + ')} seulement, pour cette séance (tes modules cochés ne changent pas).{' '}
+            <a href="#/seance/entraineur">Tous mes modules</a>
+          </p>
+        )}
         <p class="muted small">
           Questions en anglais, à taper au clavier (37.5 ou 37,5 · 3/8 · −12). Le niveau d’un module monte après 3 bonnes réponses dans le temps cible
           et baisse après une erreur. Les erreurs reviennent 4 à 8 questions plus tard.
         </p>
-        <div class="chips" role="group" aria-label="Modules">
+        <div class="chips" role="group" aria-label="Modules" hidden={!!forced}>
           {DRILL_MODULES.map((m) => (
             <button key={m} class={`chip-btn ${ds.selected.includes(m) ? 'on' : ''}`} aria-pressed={ds.selected.includes(m)} onClick={() => toggle(m)}>
               {DRILL_LABEL[m]} · niv. {ds.levels[m] ?? 1}

@@ -81,6 +81,8 @@ export interface Settings {
     mode: DrillMode;
     bestSprint: number;
   };
+  /** « Mes règles » (V2.2a) : intervalle en jours de chaque boîte (5 boîtes de Leitner). */
+  cardIntervals: number[];
   lastExportAt: string | null;
   updatedAt: string;
 }
@@ -141,6 +143,7 @@ export function defaultSettings(now: Date = new Date()): Settings {
     genLevels: { TA: 1, GI: 1, MSR: 1 },
     genLevelLog: [],
     drill: { ...defaultProgress(), selected: [...DRILL_MODULES], mode: 'infinite', bestSprint: 0 },
+    cardIntervals: [1, 3, 7, 14, 30],
     lastExportAt: null,
     updatedAt: now.toISOString(),
   };

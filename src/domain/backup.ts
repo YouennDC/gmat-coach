@@ -6,6 +6,7 @@
 
 import type { DrillRecord } from './drills.ts';
 import type { Flag } from './flags.ts';
+import type { Card } from './learning.ts';
 import type { LogEntry } from './log.ts';
 import type { Decision, Mock } from './mocks.ts';
 import { defaultPlanState, type PlanState } from './schedule.ts';
@@ -15,7 +16,7 @@ import { withDefaults, type Settings } from './settings.ts';
 export const BACKUP_FORMAT = 'gmat-coach-backup';
 export const BACKUP_VERSION = 1;
 
-export type Erasable = 'mocks' | 'decisions' | 'sessions' | 'logEntries' | 'flags';
+export type Erasable = 'mocks' | 'decisions' | 'sessions' | 'logEntries' | 'flags' | 'cards';
 
 export interface Tombstone {
   /** « mocks:<id> » */
@@ -38,6 +39,8 @@ export interface BackupData {
   drills: DrillRecord[];
   /** Questions douteuses (V2.1e) : la plus récente l'emporte, « Retirer » laisse une trace. */
   flags: Flag[];
+  /** « Mes règles » (V2.2a) : état de répétition espacée de chaque carte ; la plus récente l'emporte. */
+  cards: Card[];
 }
 
 export interface Backup {
@@ -59,7 +62,7 @@ export const tombstoneOf = (store: Erasable, key: string, deletedAt: string): To
 });
 
 export function emptyData(): BackupData {
-  return { attempts: [], sessions: [], logEntries: [], mocks: [], decisions: [], plan: null, settings: null, tombstones: [], drills: [], flags: [] };
+  return { attempts: [], sessions: [], logEntries: [], mocks: [], decisions: [], plan: null, settings: null, tombstones: [], drills: [], flags: [], cards: [] };
 }
 
 export function buildBackup(data: BackupData, schemaVersion: number, deviceId: string, now: Date = new Date()): Backup {
@@ -78,6 +81,7 @@ export function buildBackup(data: BackupData, schemaVersion: number, deviceId: s
       effacements: data.tombstones.length,
       entraîneur: data.drills.length,
       douteuses: data.flags.length,
+      cartes: data.cards.length,
     },
     data,
   };
@@ -114,6 +118,7 @@ export function readBackup(raw: unknown, currentSchema: number): { ok: true; bac
       tombstones: arr(d.tombstones, 'tombstones'),
       drills: arr(d.drills, 'drills'),
       flags: arr(d.flags, 'flags'),
+      cards: arr(d.cards, 'cards'),
     };
     for (const [name, list] of Object.entries(data)) {
       if (Array.isArray(list) && list.some((x) => !x || typeof x !== 'object' || typeof (x as { id?: unknown }).id !== 'string')) {
@@ -221,6 +226,7 @@ export function mergeData(local: BackupData, incoming: BackupData): { data: Back
       tombstones: [...tomb.values()],
       drills: [...drills.values()],
       flags: mergeStore('flags', 'douteuses', local.flags, incoming.flags),
+      cards: mergeStore('cards', 'cartes', local.cards, incoming.cards),
     },
     report,
   };

@@ -1433,3 +1433,72 @@ h2.inline {
   font-family: var(--mono);
   font-size: 0.8rem;
 }
+
+/* ---------- V2.2a : apprentissage des erreurs ---------- */
+.types-list {
+  margin: 8px 0 12px;
+  padding-left: 22px;
+  display: grid;
+  gap: 6px;
+}
+
+.types-list summary {
+  cursor: pointer;
+  min-height: 44px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+
+.trend {
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.trend-up {
+  color: var(--ko);
+}
+
+.trend-down {
+  color: var(--ok);
+}
+
+.trend-new {
+  color: var(--warn);
+}
+
+.rule-card h2 {
+  margin-top: 12px;
+}
+
+.rule-card p {
+  font-size: 1.05rem;
+  line-height: 1.5;
+}
+
+.rule-back {
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  border-radius: var(--radius);
+}
+
+.rules-brief {
+  margin-top: 0;
+  border-color: var(--accent);
+}
+
+.rules-brief ol {
+  margin: 6px 0;
+  padding-left: 22px;
+  display: grid;
+  gap: 6px;
+}
+
+a.chip-btn {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+  color: inherit;
+}

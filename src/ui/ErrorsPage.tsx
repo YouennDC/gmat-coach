@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import { db, getLogEntries, getSettings, putLogEntry, syncLogDb } from '../db/db';
+import { db, getAttempts, getCards, getDrills, getFlags, getLogEntries, getSettings, putLogEntry, syncLogDb } from '../db/db';
+import type { DrillRecord } from '../domain/drills';
+import { excludedIds } from '../domain/flags';
+import { ruleCards, type Card } from '../domain/learning';
+import type { Attempt } from '../domain/session';
+import { RedoTab, RulesTab, TypesTab } from './LearningViews';
 import { formatFr, today as todayLocal, type LocalDate } from '../domain/dates';
 import { CAUSES, dueReviews, entryLabel, missingRule, tickStep, upcomingReviews, type Cause, type LogEntry, type Result } from '../domain/log';
 import type { Settings } from '../domain/settings';
@@ -7,20 +12,28 @@ import { hm } from '../domain/today';
 import { LogEditor } from './LogEditor';
 import { startSession } from './sessionActions';
 
-type Tab = 'revoir' | 'carnet';
+type Tab = 'revoir' | 'regles' | 'types' | 'refaire' | 'carnet';
 
 export function ErrorsPage() {
   const [tab, setTab] = useState<Tab>('revoir');
   const [entries, setEntries] = useState<LogEntry[] | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [today, setToday] = useState<LocalDate>('');
+  const [extra, setExtra] = useState<{ cards: Card[]; drills: DrillRecord[]; attempts: Attempt[]; excluded: Set<string> }>({
+    cards: [],
+    drills: [],
+    attempts: [],
+    excluded: new Set(),
+  });
   const load = async () => {
     const d = await db();
     const s = await getSettings(d);
     await syncLogDb(d, s);
+    const [log, cards, drills, attempts, flags] = await Promise.all([getLogEntries(d), getCards(d), getDrills(d), getAttempts(d), getFlags(d)]);
     setSettings(s);
     setToday(todayLocal(new Date(), s.timeZone));
-    setEntries(await getLogEntries(d));
+    setExtra({ cards, drills, attempts, excluded: excludedIds(flags) });
+    setEntries(log);
   };
   useEffect(() => {
     void load();
@@ -28,22 +41,27 @@ export function ErrorsPage() {
   if (!entries || !settings) return <p class="muted">Chargement…</p>;
   const due = dueReviews(entries, today, settings);
   const missing = entries.filter((e) => !e.supersededBy && missingRule(e)).length;
+  const rulesDue = ruleCards(entries, extra.cards, today).due.length;
+  const tabBtn = (id: Tab, label: string) => (
+    <button role="tab" aria-selected={tab === id} class={`chip-btn ${tab === id ? 'on' : ''}`} data-tab-id={id} onClick={() => setTab(id)}>
+      {label}
+    </button>
+  );
 
   return (
     <div>
       <div class="chips" role="tablist" aria-label="Carnet">
-        <button role="tab" aria-selected={tab === 'revoir'} class={`chip-btn ${tab === 'revoir' ? 'on' : ''}`} onClick={() => setTab('revoir')}>
-          À revoir ({due.length})
-        </button>
-        <button role="tab" aria-selected={tab === 'carnet'} class={`chip-btn ${tab === 'carnet' ? 'on' : ''}`} onClick={() => setTab('carnet')}>
-          Carnet ({entries.length}){missing ? ` · ${missing} règle${missing > 1 ? 's' : ''} manquante${missing > 1 ? 's' : ''}` : ''}
-        </button>
+        {tabBtn('revoir', `À revoir (${due.length})`)}
+        {tabBtn('regles', `Mes règles (${rulesDue})`)}
+        {tabBtn('types', 'Erreurs types')}
+        {tabBtn('refaire', 'Refaire')}
+        {tabBtn('carnet', `Carnet (${entries.length})${missing ? ` · ${missing} règle${missing > 1 ? 's' : ''} manquante${missing > 1 ? 's' : ''}` : ''}`)}
       </div>
-      {tab === 'revoir' ? (
-        <Review entries={entries} today={today} settings={settings} onChange={load} />
-      ) : (
-        <Notebook entries={entries} onChange={(x) => setEntries((l) => l!.map((y) => (y.id === x.id ? x : y)))} />
-      )}
+      {tab === 'revoir' && <Review entries={entries} today={today} settings={settings} onChange={load} />}
+      {tab === 'regles' && <RulesTab entries={entries} cards={extra.cards} today={today} settings={settings} onChange={() => void load()} />}
+      {tab === 'types' && <TypesTab entries={entries} drills={extra.drills} excluded={extra.excluded} today={today} />}
+      {tab === 'refaire' && <RedoTab entries={entries} attempts={extra.attempts} excluded={extra.excluded} settings={settings} />}
+      {tab === 'carnet' && <Notebook entries={entries} onChange={(x) => setEntries((l) => l!.map((y) => (y.id === x.id ? x : y)))} />}
     </div>
   );
 }

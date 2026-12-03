@@ -1,5 +1,11 @@
 import { useEffect, useState } from 'preact/hooks';
-import { db, getActiveSession } from '../db/db';
+import { db, getActiveSession, getCards, getDrills, getFlags, getLogEntries } from '../db/db';
+import { isoWeekday } from '../domain/dates';
+import type { DrillRecord } from '../domain/drills';
+import { excludedIds } from '../domain/flags';
+import { ruleCards, type Card } from '../domain/learning';
+import type { LogEntry } from '../domain/log';
+import { WeeklyReviewCard } from './LearningViews';
 import type { SessionRecord } from '../domain/session';
 import { formatFr } from '../domain/dates';
 import { decideCuts, markItemDone, parseRef, type CutProposal } from '../domain/schedule';
@@ -17,8 +23,15 @@ import { canonical } from '../domain/schedule';
 export function TodayPage() {
   const { data, error, update } = usePlan();
   const [active, setActive] = useState<SessionRecord | undefined>(undefined);
+  // Apprentissage (V2.2a) : cartes « Mes règles » dues, revue du dimanche.
+  const [learn, setLearn] = useState<{ entries: LogEntry[]; cards: Card[]; drills: DrillRecord[]; excluded: Set<string> } | null>(null);
   useEffect(() => {
     void db().then(getActiveSession).then(setActive);
+    void (async () => {
+      const d = await db();
+      const [entries, cards, drills, flags] = await Promise.all([getLogEntries(d), getCards(d), getDrills(d), getFlags(d)]);
+      setLearn({ entries, cards, drills, excluded: excludedIds(flags) });
+    })();
   }, []);
   if (error) return <p class="report ko">Erreur de lecture des données : {error}</p>;
   if (!data) return <p class="muted">Chargement…</p>;
@@ -59,6 +72,19 @@ export function TodayPage() {
             sauvegarde (onglet Plus) pour ne rien perdre et passer d’un appareil à l’autre.{' '}
             <a href="#/plus">Exporter</a>
           </p>
+        )}
+        {learn &&
+          (() => {
+            const n = ruleCards(learn.entries, learn.cards, ctx.today).due.length;
+            return n > 0 ? (
+              <p class="notice small" data-testid="rules-reminder">
+                Mes règles : {n} carte{n > 1 ? 's' : ''} à revoir (quelques secondes chacune).{' '}
+                <a href="#/erreurs">Réviser</a>
+              </p>
+            ) : null;
+          })()}
+        {learn && isoWeekday(ctx.today) === 7 && (
+          <WeeklyReviewCard entries={learn.entries} drills={learn.drills} excluded={learn.excluded} today={ctx.today} sunday />
         )}
         {pendingDecisions.map((dec) => (
           <section key={dec.id} class="card resume" data-testid="today-decision">

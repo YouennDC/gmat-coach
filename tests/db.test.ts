@@ -15,7 +15,7 @@ import {
 } from '../src/db/db';
 import { markItemDone } from '../src/domain/schedule';
 import { addAttempt, doneMap, failedSet, getAttempts, getInProgressSession, saveSession, splitStored } from '../src/db/db';
-import { eraseRecord, getFlags, getLogEntries, putFlag, readAllData, setLogDoubtful } from '../src/db/db';
+import { DB_VERSION, eraseRecord, getFlags, getLogEntries, putFlag, readAllData, setLogDoubtful } from '../src/db/db';
 import { emptyData, mergeData } from '../src/domain/backup';
 import type { Attempt, SessionRecord } from '../src/domain/session';
 import { defaultSettings, withDefaults } from '../src/domain/settings';
@@ -113,7 +113,7 @@ describe('migrations et état du plan', () => {
     v6.close();
 
     const v7 = await openCoachDb();
-    expect(v7.version).toBe(8);
+    expect(v7.version).toBe(DB_VERSION);
     expect(await countQuestions(v7)).toBe(1297);
     const q741 = (await getQuestionByRef(v7, 'og:741'))!;
     const q239 = (await getQuestionByRef(v7, 'vr:239'))!;
@@ -145,7 +145,7 @@ describe('migrations et état du plan', () => {
     expect(v7.objectStoreNames.contains('drills')).toBe(false);
     v7.close();
     const v8 = await openCoachDb();
-    expect(v8.version).toBe(8);
+    expect(v8.version).toBe(DB_VERSION);
     expect(v8.objectStoreNames.contains('drills')).toBe(true);
     expect(v8.objectStoreNames.contains('flags')).toBe(true);
     expect(await countQuestions(v8)).toBe(1297);
@@ -156,14 +156,26 @@ describe('migrations et état du plan', () => {
     expect(s.drill.selected).toHaveLength(9);
   });
 
-  it('migration v1 → v8 : le pack et les réglages importés en V1.1 sont conservés', async () => {
+  it('migration v8 → v9 : store « Mes règles » créé, réponses de l’entraîneur conservées', async () => {
+    const v8 = await openCoachDb('gmat-coach', 8);
+    await v8.add('drills', { id: 'd1', localDate: '2026-12-01', module: 'calc' } as never);
+    expect(v8.objectStoreNames.contains('cards')).toBe(false);
+    v8.close();
+    const v9 = await openCoachDb();
+    expect(v9.version).toBe(DB_VERSION);
+    expect(v9.objectStoreNames.contains('cards')).toBe(true);
+    expect((await v9.getAll('drills')).map((x) => x.id)).toEqual(['d1']);
+    expect((await getSettings(v9)).cardIntervals).toEqual([1, 3, 7, 14, 30]);
+  });
+
+  it('migration v1 → v9 : le pack et les réglages importés en V1.1 sont conservés', async () => {
     const v1 = await openCoachDb('gmat-coach', 1);
     await importPack(v1, fakePack());
     await saveSettings(v1, { ...(await getSettings(v1)), exportReminderDays: 5 });
     expect(v1.objectStoreNames.contains('plan')).toBe(false);
     v1.close();
     const v2 = await openCoachDb();
-    expect(v2.version).toBe(8);
+    expect(v2.version).toBe(DB_VERSION);
     expect(v2.objectStoreNames.contains('tombstones')).toBe(true);
     expect(v2.objectStoreNames.contains('logEntries')).toBe(true);
     expect(v2.objectStoreNames.contains('mocks')).toBe(true);
