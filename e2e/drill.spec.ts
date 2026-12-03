@@ -64,6 +64,11 @@ test('entraîneur : Série de 20 au clavier numérique, reprise d’une erreur, 
   await page.getByTestId('drill-go').tap();
   await expect(page.getByTestId('drill-summary')).toContainText('Série terminée');
   await expect(page.getByTestId('drill-summary')).toContainText('19 / 20');
+  // « Revoir » l'erreur : énoncé, ma réponse, bonne réponse, méthode et contrôle d'ordre de grandeur.
+  await expect(page.getByTestId('drill-review-item')).toHaveCount(1);
+  await page.getByTestId('drill-review-toggle').tap();
+  await expect(page.getByTestId('drill-review')).toContainText('Ta réponse');
+  await expect(page.getByTestId('drill-review')).toContainText('Check:');
   // Statistiques : 20 réponses comptées.
   await page.getByTestId('drill-stats').locator('summary').tap();
   await expect(page.getByTestId('drill-stats')).toContainText('14 derniers jours');
@@ -153,6 +158,14 @@ test('question douteuse (MSR) : après correction, puis avant de répondre ; « 
   await expect(page.getByTestId('score')).toHaveText('5 / 5');
   await page.getByRole('button', { name: 'Douteuse', exact: true }).first().tap();
   await expect(page.getByTestId('score')).toHaveText('4 / 4');
+  // « Revoir » une question douteuse : l'ensemble MSR réaffiché avec ses onglets.
+  const review = page.getByTestId('gen-review');
+  await expect(review.getByTestId('gen-review-item')).toHaveCount(1);
+  await review.getByTestId('gen-review-toggle').tap();
+  await expect(review.getByRole('tab').first()).toBeVisible();
+  await review.getByRole('tab').nth(1).tap();
+  await expect(review.getByTestId('msr-panel')).toContainText('From:');
+  await expect(review.getByTestId('gen-feedback').first()).toBeVisible();
 
   // Plus › À examiner : 2 questions, copie.
   await page.goto('./#/plus');

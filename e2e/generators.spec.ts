@@ -83,6 +83,14 @@ test('séance générée (TA + GI + MSR cochés par défaut) : correction imméd
   await expect(page.getByTestId('detail')).toContainText('générée');
   await expect(page.getByTestId('to-log')).toContainText('Au carnet (1)');
   await expect(page.getByTestId('to-log').getByText('générée', { exact: true })).toBeVisible();
+  // « Revoir » : la question ratée est réaffichée avec ma réponse, la bonne réponse et l'explication.
+  const review = page.getByTestId('gen-review');
+  await expect(review.getByTestId('gen-review-item')).toHaveCount(1);
+  await review.getByTestId('gen-review-toggle').tap();
+  await expect(review.locator('[data-gen-id]')).toBeVisible();
+  await expect(review.getByTestId('gen-feedback').filter({ hasText: 'Incorrect' })).toHaveCount(1);
+  await review.getByTestId('gen-review-toggle').tap();
+  await expect(review.locator('[data-gen-id]')).toHaveCount(0);
 
   // Statistiques séparées : le plan ne compte aucune question officielle comme faite.
   await page.getByRole('button', { name: 'Retour' }).tap();

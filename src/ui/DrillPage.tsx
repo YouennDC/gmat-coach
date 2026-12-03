@@ -79,7 +79,8 @@ export function DrillPage({ onExit }: { onExit: () => void }) {
   const [format, setFormat] = useState(false);
   const [fb, setFb] = useState<Feedback | null>(null);
   const [flagged, setFlagged] = useState(false);
-  const [summary, setSummary] = useState<{ mode: DrillMode; n: number; right: number; record: boolean; best: number } | null>(null);
+  const [summary, setSummary] = useState<{ mode: DrillMode; n: number; right: number; record: boolean; best: number; runId: string } | null>(null);
+  const [reviewOpen, setReviewOpen] = useState<Set<string>>(new Set());
   const [, tick] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   /** Fin de séance en cours (le Sprint se termine pendant un rafraîchissement : une seule fois). */
@@ -148,7 +149,8 @@ export function DrillPage({ onExit }: { onExit: () => void }) {
       best = r.right;
       await saveDrill({ bestSprint: r.right });
     }
-    setSummary({ mode: r.mode, n: r.answered, right: r.right, record, best });
+    setSummary({ mode: r.mode, n: r.answered, right: r.right, record, best, runId: r.id });
+    setReviewOpen(new Set());
     setRun(null);
     setFb(null);
     await load();
@@ -352,6 +354,57 @@ export function DrillPage({ onExit }: { onExit: () => void }) {
             {summary.mode === 'sprint' && ` · record : ${summary.best} bonnes réponses en 3 min`}
           </p>
           {summary.record && <p><strong>Nouveau record de sprint.</strong></p>}
+          {(() => {
+            // « Revoir » : questions ratées ou douteuses de cette séance, régénérées depuis leur identifiant.
+            const toReview = records.filter((r) => r.runId === summary.runId && (!r.correct || excludedIds(flags).has(r.id)));
+            if (!toReview.length) return null;
+            return (
+              <ul class="review-list" data-testid="drill-review">
+                {toReview.map((r) => {
+                  let q: DrillQuestion | null = null;
+                  try {
+                    q = regenerateDrill(r.ref);
+                  } catch {
+                    q = null;
+                  }
+                  const open = reviewOpen.has(r.id);
+                  return (
+                    <li key={r.id} data-testid="drill-review-item">
+                      <div class="doubt-row">
+                        <span class="small">
+                          {DRILL_LABEL[r.module]} · {r.sub} · {r.correct ? 'juste' : r.given === '(passé)' ? 'passée' : 'faux'}
+                          {excludedIds(flags).has(r.id) ? ' · douteuse' : ''}
+                        </span>
+                        <button
+                          class="btn"
+                          aria-expanded={open}
+                          data-testid="drill-review-toggle"
+                          onClick={() => setReviewOpen((x) => (x.has(r.id) ? new Set([...x].filter((y) => y !== r.id)) : new Set(x).add(r.id)))}
+                        >
+                          {open ? 'Masquer' : 'Revoir'}
+                        </button>
+                      </div>
+                      {open &&
+                        (q ? (
+                          <div class="drill-review-body">
+                            <p class="drill-q long">
+                              <MathText text={q.text} />
+                            </p>
+                            {q.hint && <p class="small muted">({q.hint})</p>}
+                            <p class="small">
+                              Ta réponse : <strong>{r.given}</strong> · bonne réponse : <strong>{q.display}</strong> · {fmt(r.seconds)} s (cible {q.target} s)
+                            </p>
+                            <p class="drill-exp">{q.explanation}</p>
+                          </div>
+                        ) : (
+                          <p class="small muted">Question d’une version antérieure : elle ne peut plus être réaffichée.</p>
+                        ))}
+                    </li>
+                  );
+                })}
+              </ul>
+            );
+          })()}
         </section>
       )}
       <section class="card">

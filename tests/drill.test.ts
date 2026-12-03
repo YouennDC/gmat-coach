@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DRILL_MODULES, generateDrill, generateDrillOnce, isRight, parseAnswer, parseDrillRef, plainText, regenerateDrill, type DrillModule, type DrillQuestion } from '../src/gen/drill';
 import { checkDrill } from '../src/gen/drill-check';
+import { enrich } from '../src/gen/drill-explain';
 import { answerText, expectedText, questionText } from '../src/gen/describe';
 import { generateMSRSet, msrQuestion } from '../src/gen/msr';
 import { generateGI } from '../src/gen/gi';
@@ -83,6 +84,30 @@ describe('entraîneur — 10 000 questions par module, résolveur indépendant',
       const f = generateDrill('frac', 1 + (i % 5), seedOf(4, i))!;
       if (f.spec.op === 'pct-of') expect(f.text).toMatch(/^(\d+(\.\d+)?|33⅓|66⅔|16⅔|83⅓)% of /);
     }
+  });
+
+  it('explications : méthode pas à pas et contrôle d’ordre de grandeur sur toutes les questions', () => {
+    for (const m of DRILL_MODULES)
+      for (let i = 0; i < 600; i++) {
+        const q = generateDrill(m, 1 + (i % 5), seedOf(2, i))!;
+        expect(q.explanation).toMatch(/\nCheck: .+/);
+        expect(q.explanation.split('\n').length).toBeGreaterThanOrEqual(2);
+        expect(q.explanation).not.toMatch(/undefined|NaN|Infinity|\[object/);
+        if (q.spec.op === 'lcm') {
+          expect(q.explanation).toMatch(/^Prime factorization: \d+ = .+ and \d+ = .+\./);
+          expect(q.explanation).toContain('with the larger exponent');
+          expect(q.explanation).toContain(`at least the larger of the two numbers (${Math.max(q.spec.x, q.spec.y)})`);
+        }
+        if (q.spec.op === 'gcd') expect(q.explanation).toContain(`at most the smaller one (${Math.min(q.spec.x, q.spec.y)})`);
+      }
+    // Exemple chiffré : PPCM de 12 et 18 → 2^2 × 3^2 = 36.
+    const ex = enrich({ op: 'lcm', x: 12, y: 18 });
+    expect(ex.method).toEqual([
+      'Prime factorization: 12 = 2^2 × 3 and 18 = 2 × 3^2.',
+      'LCM = every prime that appears, with the larger exponent: 2^2 × 3^2 = 36.',
+      'Shortcut: LCM = 12 × 18 ÷ GCD (6) = 36.',
+    ]);
+    expect(ex.check).toBe('the LCM is at least the larger of the two numbers (18) and at most their product (216); it must be a multiple of both.');
   });
 
   it('identifiants « gen:drill:<module>:<version>:<niveau>:<graine> »', () => {

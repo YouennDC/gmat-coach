@@ -926,10 +926,57 @@ function Results({ rec, settings, onClose }: { rec: SessionRecord; settings: Set
           </table>
         </div>
       </section>
+      <GeneratedReview attempts={attempts.filter((a) => isGenerated(a) && (!a.correct || a.guessed || excl.has(a.id)))} excluded={excl} />
       <button class="btn primary wide" onClick={onClose}>
         Retour
       </button>
     </div>
+  );
+}
+
+/**
+ * « Revoir » (correction avant V2.3) : questions générées ratées, devinées ou douteuses, réaffichées telles
+ * que vues (tableau, graphique, onglets MSR), avec ma réponse, la bonne réponse et l'explication.
+ * Régénérées depuis l'identifiant : rien n'est stocké. Jamais pour une question officielle (énoncé au livre).
+ */
+function GeneratedReview({ attempts, excluded }: { attempts: Attempt[]; excluded: Set<string> }) {
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  if (!attempts.length) return null;
+  const toggle = (id: string) => setOpen((x) => (x.has(id) ? new Set([...x].filter((y) => y !== id)) : new Set(x).add(id)));
+  return (
+    <section class="card" data-testid="gen-review">
+      <h2>À revoir ({attempts.length})</h2>
+      <p class="small muted">Questions générées ratées, devinées ou douteuses, réaffichées telles que tu les as vues.</p>
+      <ul class="review-list">
+        {attempts.map((a) => {
+          let q: GeneratedQuestion | null = null;
+          try {
+            q = regenerate(a.ref);
+          } catch {
+            q = null;
+          }
+          return (
+            <li key={a.id} data-testid="gen-review-item">
+              <div class="doubt-row">
+                <span class="small">
+                  <strong>{refLabel(a.ref)}</strong> · {a.correct ? (a.guessed ? 'juste au hasard' : 'juste') : 'faux'}
+                  {excluded.has(a.id) ? ' · douteuse' : ''}
+                </span>
+                <button class="btn" aria-expanded={open.has(a.id)} data-testid="gen-review-toggle" onClick={() => toggle(a.id)}>
+                  {open.has(a.id) ? 'Masquer' : 'Revoir'}
+                </button>
+              </div>
+              {open.has(a.id) &&
+                (q ? (
+                  <GenView q={q} response={a.response ?? null} onChange={() => undefined} feedback />
+                ) : (
+                  <p class="small muted">Question produite par une version antérieure du générateur : elle ne peut plus être réaffichée.</p>
+                ))}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 

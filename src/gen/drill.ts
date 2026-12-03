@@ -13,6 +13,7 @@
 //  - € → $.
 
 import { checkDrill } from './drill-check.ts';
+import { enrichedExplanation } from './drill-explain.ts';
 import { derive, rng, type Rng } from './rng.ts';
 
 export const DRILL_VERSION = 1;
@@ -985,7 +986,8 @@ export function parseDrillRef(ref: string): { module: DrillModule; version: numb
 
 export function generateDrillOnce(module: DrillModule, level: number, seed: number): DrillQuestion {
   const q = MAKERS[module](rng(seed), level);
-  return { kind: 'DRILL', id: drillId(module, level, seed), module, level, seed, ...q };
+  // Méthode pas à pas et contrôle d'ordre de grandeur ajoutés à la formule (même question, même réponse).
+  return { kind: 'DRILL', id: drillId(module, level, seed), module, level, seed, ...q, explanation: enrichedExplanation(q.explanation, q.spec) };
 }
 
 /**
