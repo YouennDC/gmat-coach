@@ -2,7 +2,7 @@
 // Schéma versionné : chaque version ajoute ses stores dans `upgrade`, sans toucher aux données.
 // v1 (V1.1) : questions (pack privé), meta, settings. Les autres stores arrivent avec leurs étapes.
 
-import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import { openDB, type DBSchema, type IDBPDatabase, type IDBPTransaction, type StoreNames } from 'idb';
 import type { PackCounts, PackQuestion, Pack } from '../domain/pack.ts';
 import { withDefaults, type Settings } from '../domain/settings.ts';
 import { defaultPlanState, type CatalogQ, type PlanState } from '../domain/schedule.ts';
@@ -11,12 +11,14 @@ import { syncLog, type LogEntry, type QuestionInfo } from '../domain/log.ts';
 import type { Decision, Mock } from '../domain/mocks.ts';
 import { tombstoneOf, type BackupData, type Erasable, type Tombstone } from '../domain/backup.ts';
 import { uuid } from '../domain/session.ts';
+import { SPLIT_DUPLICATES, TYPES, rangeOf } from '../domain/books.ts';
 import type { LocalDate } from '../domain/dates.ts';
 
 export const DB_NAME = 'gmat-coach';
 /** v1 (V1.1) : questions, meta, settings. v2 (V1.2) : plan. v3 (V1.3) : attempts, sessions.
- *  v4 (V1.4) : logEntries. v5 (V1.5) : mocks, decisions. v6 (V1.6) : tombstones. */
-export const DB_VERSION = 6;
+ *  v4 (V1.4) : logEntries. v5 (V1.5) : mocks, decisions. v6 (V1.6) : tombstones.
+ *  v7 (V2.1a) : VRv 239 / OG 741 séparées dans le pack déjà importé (aucun nouveau store). */
+export const DB_VERSION = 7;
 
 export interface DeviceInfo {
   key: 'device';
@@ -91,7 +93,7 @@ export type Db = IDBPDatabase<CoachDB>;
 
 export function openCoachDb(name: string = DB_NAME, version: number = DB_VERSION): Promise<Db> {
   return openDB<CoachDB>(name, version, {
-    upgrade(db, oldVersion) {
+    upgrade(db, oldVersion, _newVersion, transaction) {
       if (oldVersion < 1) {
         const q = db.createObjectStore('questions', { keyPath: 'id' });
         q.createIndex('by-ref', 'refIds', { unique: true, multiEntry: true });
@@ -126,9 +128,63 @@ export function openCoachDb(name: string = DB_NAME, version: number = DB_VERSION
       if (oldVersion < 6 && version >= 6) {
         db.createObjectStore('tombstones', { keyPath: 'id' });
       }
-      // if (oldVersion < 7) { … } : prochaines migrations ici.
+      if (oldVersion < 7 && version >= 7 && oldVersion >= 1) {
+        // VRv 239 / OG 741 : deux entrées distinctes (décision du 3/12). Le pack déjà importé est
+        // corrigé sur place : pas besoin de le réimporter. Uniquement des opérations IndexedDB ici.
+        void migrateSplitDuplicates(transaction);
+      }
+      // if (oldVersion < 8) { … } : prochaines migrations ici.
     },
   });
+}
+
+/**
+ * Sépare une référence d'une entrée fusionnée à tort : l'entrée d'origine garde ses autres références,
+ * la référence retirée devient sa propre question (type et difficulté de sa plage dans son livre).
+ */
+export function splitStored(q: StoredQuestion, ref: string): [StoredQuestion, StoredQuestion] | null {
+  const r = q.refs.find((x) => x.ref === ref);
+  if (!r || q.refs.length < 2) return null;
+  const rest = q.refs.filter((x) => x.ref !== ref);
+  const range = rangeOf(r.book, r.n);
+  const type = range?.type ?? q.type;
+  return [
+    { ...q, refs: rest, refIds: rest.map((x) => x.ref) },
+    { ...q, id: ref, refs: [r], refIds: [ref], type, diff: range?.diff ?? q.diff, section: TYPES[type].section, selfGraded: r.key === null },
+  ];
+}
+
+type UpgradeTx = IDBPTransaction<CoachDB, ArrayLike<StoreNames<CoachDB>>, 'versionchange'>;
+
+async function migrateSplitDuplicates(tx: UpgradeTx): Promise<void> {
+  const qs = tx.objectStore('questions');
+  let split = 0;
+  let keyed = 0;
+  for (const [a, b] of SPLIT_DUPLICATES) {
+    const q = await qs.get(a);
+    const parts = q && splitStored(q, b);
+    if (!parts) continue;
+    // D'abord l'entrée d'origine (libère la référence dans l'index unique), puis la nouvelle.
+    await qs.put(parts[0]);
+    await qs.put(parts[1]);
+    split++;
+    if (parts[1].refs[0]!.key !== null) keyed++;
+    // Tentatives et lignes de carnet jouées sur la référence retirée : elles suivent leur question.
+    for (const store of ['attempts', 'logEntries'] as const) {
+      let cur = await tx.objectStore(store).index('by-question').openCursor(a);
+      while (cur) {
+        if (cur.value.ref === b) await cur.update({ ...cur.value, questionId: b });
+        cur = await cur.continue();
+      }
+    }
+  }
+  if (!split) return;
+  const meta = tx.objectStore('meta');
+  const info = (await meta.get('pack')) as PackInfo | undefined;
+  if (info) {
+    const c = info.counts;
+    await meta.put({ ...info, counts: { ...c, distinct: c.distinct + split, keyed: c.keyed + keyed, duplicatesMerged: c.duplicatesMerged - split } });
+  }
 }
 
 /**
@@ -230,7 +286,9 @@ export function getSessionAttempts(db: Db, sessionId: string): Promise<Attempt[]
 /** Questions faites (id canonique) → date locale de la 1re tentative. */
 export function doneMap(attempts: Attempt[]): Map<string, LocalDate> {
   const m = new Map<string, LocalDate>();
+  // Questions générées : statistiques à part, jamais « faites » au sens du plan.
   for (const a of attempts) {
+    if (a.source === 'generated' || a.questionId.startsWith('gen:')) continue;
     const d = m.get(a.questionId);
     if (!d || a.localDate < d) m.set(a.questionId, a.localDate);
   }

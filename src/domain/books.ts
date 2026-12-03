@@ -2,7 +2,8 @@
 // Ce sont des numéros et des étiquettes publics (table des matières), pas du contenu des livres.
 
 export type BookId = 'og' | 'qr' | 'vr';
-export type QType = 'PS' | 'DS' | 'TPA' | 'RC' | 'CR';
+/** Types des livres (PS, DS, TPA, RC, CR) + types générés par le code (TA, GI : V2.1a). */
+export type QType = 'PS' | 'DS' | 'TPA' | 'RC' | 'CR' | 'TA' | 'GI';
 export type Diff = 'E' | 'M' | 'H';
 export type Section = 'Quant' | 'Verbal' | 'DI';
 export type AnswerKey = 'A' | 'B' | 'C' | 'D' | 'E';
@@ -19,7 +20,12 @@ export const TYPES: Record<QType, { label: string; section: Section }> = {
   TPA: { label: 'Two-Part Analysis', section: 'DI' },
   RC: { label: 'Reading Comprehension', section: 'Verbal' },
   CR: { label: 'Critical Reasoning', section: 'Verbal' },
+  TA: { label: 'Table Analysis', section: 'DI' },
+  GI: { label: 'Graphics Interpretation', section: 'DI' },
 };
+
+/** Types présents dans les livres (les autres ne sont que générés). */
+export const BOOK_TYPES: QType[] = ['PS', 'DS', 'TPA', 'RC', 'CR'];
 
 export const SECTIONS: Record<Section, string> = {
   Quant: 'Quantitative Reasoning',
@@ -61,20 +67,18 @@ export function rangeOf(book: BookId, n: number): Range | null {
   return RANGES.find((x) => x.book === book && n >= x.from && n <= x.to) ?? null;
 }
 
-/** Une même question présente dans deux livres : une seule entrée, comptée une fois. */
-export const DUPLICATES: Array<[string, string]> = [
-  ['og:667', 'vr:155'],
-  ['og:741', 'vr:239'],
-];
+/** Une même question présente dans deux livres : une seule entrée, comptée une fois.
+ *  VRv 239 / OG 741 n'en est pas un (décision du 3/12) : deux entrées distinctes. */
+export const DUPLICATES: Array<[string, string]> = [['og:667', 'vr:155']];
+
+/** Ancienne fusion à défaire dans les packs déjà importés (migration v7). */
+export const SPLIT_DUPLICATES: Array<[string, string]> = [['og:741', 'vr:239']];
 
 /**
- * Questions bloquées (identifiant canonique) : jamais proposées ni corrigées tant que la décision
- * n'est pas prise. Décision du 30/11 : VRv 239 / OG 741 bloquée jusqu'à la réponse de l'utilisateur
- * (même question avec une réponse propre à chaque livre, ou deux entrées distinctes ?).
+ * Questions bloquées (identifiant canonique) : jamais proposées ni corrigées tant qu'une décision
+ * est en attente. Vide depuis le 3/12 (VRv 239 / OG 741 tranchée : deux entrées distinctes).
  */
-export const BLOCKED: Record<string, string> = {
-  'og:741': 'VRv 239 / OG 741 : doublon à confirmer (même question ou deux entrées distinctes ?)',
-};
+export const BLOCKED: Record<string, string> = {};
 
 /** Erratum : VRv 286, bonne réponse E (le corrigé imprimé indique B). */
 export const ERRATA: Record<string, AnswerKey> = { 'vr:286': 'E' };
@@ -82,6 +86,11 @@ export const ERRATA: Record<string, AnswerKey> = { 'vr:286': 'E' };
 export const refId = (book: BookId, n: number): string => `${book}:${n}`;
 
 export function refLabel(ref: string): string {
+  if (ref.startsWith('gen:')) {
+    // « gen:ta:1:3:12345 » → « TA généré · niv. 3 · #9ix »
+    const [, model, , level, seed] = ref.split(':');
+    return `${model?.toUpperCase()} généré · niv. ${level} · #${Number(seed).toString(36).slice(-4)}`;
+  }
   const [b, n] = ref.split(':') as [BookId, string];
   return `${BOOKS[b]?.short ?? b} ${n}`;
 }

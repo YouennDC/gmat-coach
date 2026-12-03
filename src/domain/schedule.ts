@@ -142,6 +142,8 @@ export interface PlannedSession {
   diff?: Diff;
   /** Cours : types préparés (ordre cours → série). */
   covers?: QType[];
+  /** Séance de questions générées (types et nombre), générées au démarrage. */
+  gen?: PlanItem['gen'];
   /** Planifiée avant le début de sa semaine (avance de 7 jours au plus). */
   advanced?: boolean;
   /** 20 min de notion en S1–S3 (sans chrono) ; 0 à partir de S4 (décision du 30/11). */
@@ -396,7 +398,17 @@ function buildSessions(resolved: Resolved[], ctx: PlanContext, excluded: Set<str
       });
       continue;
     }
-    out.push({ ...base, id: item.id, label: item.label, refs: null, count: 0, minutes: item.minutes ?? 0, index: 1, of: 1 });
+    out.push({
+      ...base,
+      id: item.id,
+      label: item.label,
+      refs: null,
+      count: item.gen?.count ?? 0,
+      gen: item.gen,
+      minutes: item.minutes ?? 0,
+      index: 1,
+      of: 1,
+    });
   }
   return out;
 }

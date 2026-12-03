@@ -5,6 +5,8 @@ import { DIFFS, TYPES, rangeOf, type AnswerKey, type BookId, type Diff, type QTy
 import { type LocalDate } from './dates.ts';
 import { canonical, isBlocked, parseRef, type CatalogQ } from './schedule.ts';
 import type { Settings } from './settings.ts';
+import { parseGenRef } from '../gen/index.ts';
+import type { GenResponse } from '../gen/types.ts';
 
 // ---------------------------------------------------------------------------
 // Identifiants
@@ -49,13 +51,23 @@ export interface Attempt {
   status: Status;
   type: QType;
   diff: Diff;
-  /** app (défaut) ; atelier : importée de l'ancien atelier (aucune ligne de carnet, décision du 30/11). */
-  source?: 'app' | 'atelier';
+  /**
+   * app (défaut) : question des livres ; atelier : importée de l'ancien atelier (aucune ligne de carnet) ;
+   * generated : question générée par le code (statistiques séparées des questions officielles).
+   */
+  source?: 'app' | 'atelier' | 'generated';
+  /** Question générée : niveau (1 à 5) et réponse détaillée (affirmations ou menus). */
+  level?: number;
+  response?: GenResponse;
 }
+
+/** Tentative sur une question générée (statistiques à part, jamais dans le plan). */
+export const isGenerated = (a: Pick<Attempt, 'source' | 'questionId'>): boolean => a.source === 'generated' || a.questionId.startsWith('gen:');
 
 export interface SessionAnswer {
   answer: AnswerKey | null;
   tpa?: { col1: boolean; col2: boolean };
+  response?: GenResponse;
   guessed: boolean;
   seconds: number;
   attemptId: string;
@@ -114,6 +126,18 @@ export interface SessionResult {
   avgTargetSec: number;
   groups: RuleGroup[];
   advice: RuleAdvice[];
+  /** Questions générées : groupes par type (règle 70/50 des générateurs, à part des questions officielles). */
+  genGroups?: RuleGroup[];
+  /** Ajustements automatiques de niveau faits à la fin de la séance. */
+  genAdjust?: GenAdjust[];
+}
+
+export interface GenAdjust {
+  type: QType;
+  from: number;
+  to: number;
+  acc: number;
+  text: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -134,13 +158,20 @@ export function targetFor(refs: string[], index: number, settings: Settings, pas
 }
 
 export function typeOf(ref: string): QType {
+  const g = parseGenRef(ref);
+  if (g) return g.type;
   const { book, n } = parseRef(ref);
   const r = rangeOf(book, n);
   if (!r) throw new Error(`Référence hors livre : ${ref}`);
   return r.type;
 }
 
+/** Niveau d'un générateur ramené à une difficulté : 1–2 Easy, 3 Medium, 4–5 Hard. */
+export const levelDiff = (level: number): Diff => (level <= 2 ? 'E' : level === 3 ? 'M' : 'H');
+
 export function diffOf(ref: string): Diff {
+  const g = parseGenRef(ref);
+  if (g) return levelDiff(g.level);
   const { book, n } = parseRef(ref);
   return rangeOf(book, n)!.diff;
 }
@@ -189,7 +220,52 @@ export const COURSE: Record<QType, string> = {
   TPA: 'OG ch.5 (Data Insights Review)',
   RC: 'OG ch.7 (Verbal Review)',
   CR: 'OG ch.7 (Verbal Review)',
+  TA: 'OG ch.5 (Data Insights Review)',
+  GI: 'OG ch.5 (Data Insights Review)',
 };
+
+// ---------------------------------------------------------------------------
+// Règle 70/50 des générateurs (automatique, avec « Annuler » ; décision du 2/12)
+// ---------------------------------------------------------------------------
+
+/**
+ * Pour chaque type généré de la séance (≥ minQuestionsForRule questions) : ≥ 70 % sur les 2 dernières
+ * séances → niveau suivant ; < 50 % → niveau inférieur. Juste et deviné = faux (comme pour les livres).
+ */
+export function adviseGenerators(
+  genGroups: RuleGroup[],
+  history: (type: QType) => RuleGroup[],
+  levels: Partial<Record<QType, number>>,
+  settings: Settings,
+): GenAdjust[] {
+  const { levelUp, backToCourse, levelUpSessions, minQuestionsForRule } = settings.rules;
+  const out: GenAdjust[] = [];
+  for (const g of genGroups) {
+    const type = g.key as QType;
+    if (g.n < minQuestionsForRule) continue;
+    const from = levels[type] ?? 1;
+    const last = [...history(type).filter((h) => h.n >= minQuestionsForRule).slice(-(levelUpSessions - 1)), g];
+    const pct = `${Math.round(g.acc * 100)} %`;
+    if (last.length >= levelUpSessions && last.every((h) => h.acc >= levelUp) && from < 5) {
+      out.push({ type, from, to: from + 1, acc: g.acc, text: `${TYPES[type].label} généré : ${last.map((h) => `${Math.round(h.acc * 100)} %`).join(', ')} sur ${levelUpSessions} séances → niveau ${from + 1}.` });
+    } else if (g.acc < backToCourse && from > 1) {
+      out.push({ type, from, to: from - 1, acc: g.acc, text: `${TYPES[type].label} généré : ${pct}, sous 50 % → niveau ${from - 1}.` });
+    }
+  }
+  return out;
+}
+
+export function genGroupsOf(attempts: Attempt[]): RuleGroup[] {
+  const m = new Map<string, RuleGroup>();
+  for (const a of attempts.filter(isGenerated)) {
+    const g = m.get(a.type) ?? { key: a.type, n: 0, right: 0, acc: 0 };
+    g.n++;
+    if (ruleRight(a)) g.right++;
+    m.set(a.type, g);
+  }
+  for (const g of m.values()) g.acc = g.right / g.n;
+  return [...m.values()];
+}
 
 export function groupsOf(attempts: Attempt[]): RuleGroup[] {
   const m = new Map<string, RuleGroup>();

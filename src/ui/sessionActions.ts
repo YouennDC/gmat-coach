@@ -1,7 +1,8 @@
-import { db, getActiveSession, saveSession } from '../db/db';
+import { db, getActiveSession, getSettings, saveSession } from '../db/db';
 import { today } from '../domain/dates';
 import { uuid, type SessionRecord } from '../domain/session';
 import { isBlocked } from '../domain/schedule';
+import { generate, type GenType } from '../gen/index';
 
 export type CorrectionMode = SessionRecord['mode'];
 
@@ -67,6 +68,30 @@ export async function startSession(opts: {
   await saveSession(d, rec);
   location.hash = '#/seance';
   return true;
+}
+
+/**
+ * Séance de questions générées : chaque question est générée maintenant (graine aléatoire) et la séance
+ * ne garde que les identifiants, qui suffisent à la rejouer à l'identique. Les types alternent.
+ */
+export async function startGeneratedSession(opts: {
+  types: GenType[];
+  count: number;
+  /** Niveau imposé ; sinon niveau courant de chaque générateur (règle 70/50 automatique). */
+  level?: number;
+  label?: string;
+  planSessionId?: string;
+  mode?: CorrectionMode;
+}): Promise<boolean> {
+  const settings = await getSettings(await db());
+  const order = Array.from({ length: opts.count }, (_, i) => opts.types[i % opts.types.length]!);
+  const refs = order.map((t) => generate(t, opts.level ?? settings.genLevels[t] ?? 1).id);
+  return startSession({
+    refs,
+    label: opts.label ?? `${opts.count} questions générées (${opts.types.join(' / ')})`,
+    planSessionId: opts.planSessionId,
+    mode: opts.mode,
+  });
 }
 
 /** Reprend la séance en pause et ouvre l'onglet Séance. */

@@ -11,22 +11,22 @@ const build = (rows: unknown[], passages: unknown) =>
 describe('pack — construction (données factices)', () => {
   const pack = fakePack();
 
-  it('1 298 références → 1 296 questions distinctes, 1 248 corrigées + 48 TPA', () => {
-    expect(pack.counts).toEqual({ rows: 1298, distinct: 1296, keyed: 1248, selfGraded: 48, duplicatesMerged: 2 });
+  it('1 298 références → 1 297 questions distinctes, 1 249 corrigées + 48 TPA', () => {
+    expect(pack.counts).toEqual({ rows: 1298, distinct: 1297, keyed: 1249, selfGraded: 48, duplicatesMerged: 1 });
     expect(validatePack(pack, OFFICIAL).ok).toBe(true);
   });
 
-  it('fusionne les doublons en gardant la réponse propre à chaque livre', () => {
-    for (const [a, b] of [['og:667', 'vr:155'], ['og:741', 'vr:239']]) {
-      const q = pack.questions.find((x) => x.id === a)!;
-      expect(q.refs.map((r) => r.ref)).toEqual([a, b]);
-      expect(pack.questions.find((x) => x.id === b)).toBeUndefined();
-    }
-    // Réponses différentes selon le livre : acceptées (options reformulées).
+  it('fusionne le doublon VRv 155 = OG 667 ; VRv 239 et OG 741 restent deux entrées (décision du 3/12)', () => {
+    const q = pack.questions.find((x) => x.id === 'og:667')!;
+    expect(q.refs.map((r) => r.ref)).toEqual(['og:667', 'vr:155']);
+    expect(pack.questions.find((x) => x.id === 'vr:155')).toBeUndefined();
+    expect(pack.questions.find((x) => x.id === 'og:741')!.refs.map((r) => r.ref)).toEqual(['og:741']);
+    expect(pack.questions.find((x) => x.id === 'vr:239')!.refs.map((r) => r.ref)).toEqual(['vr:239']);
+    // Réponses différentes selon le livre pour un doublon : acceptées (options reformulées).
     const p2 = clone(pack);
-    const q = p2.questions.find((x) => x.id === 'og:741')!;
-    q.refs[0]!.key = 'D';
-    q.refs[1]!.key = 'C';
+    const d = p2.questions.find((x) => x.id === 'og:667')!;
+    d.refs[0]!.key = 'D';
+    d.refs[1]!.key = 'C';
     expect(validatePack(p2, OFFICIAL).ok).toBe(true);
   });
 
@@ -95,7 +95,7 @@ describe('pack — validation d’un fichier importé', () => {
     expect(r.ok).toBe(false);
     expect(r.read).toBe(1200);
     expect(r.errors.join('\n')).toMatch(/totaux déclarés/);
-    expect(r.errors.join('\n')).toMatch(/questions distinctes » : 1200 au lieu de 1296/);
+    expect(r.errors.join('\n')).toMatch(/questions distinctes » : 1200 au lieu de 1297/);
     expect(r.errors.join('\n')).toMatch(/numéro\(s\) manquant\(s\)/);
   });
 
@@ -136,7 +136,8 @@ describe.skipIf(!existsSync(ATELIER))('pack — vrai fichier de l’atelier (loc
     expect(pack.counts).toEqual(OFFICIAL.counts);
     // Doublons : une entrée, deux références (les réponses peuvent différer d'un livre à l'autre).
     expect(pack.questions.find((q) => q.id === 'og:667')!.refs.map((r) => r.ref)).toEqual(['og:667', 'vr:155']);
-    expect(pack.questions.find((q) => q.id === 'og:741')!.refs.map((r) => r.ref)).toEqual(['og:741', 'vr:239']);
+    expect(pack.questions.find((q) => q.id === 'og:741')!.refs.map((r) => r.ref)).toEqual(['og:741']);
+    expect(pack.questions.find((q) => q.id === 'vr:239')!.refs.map((r) => r.ref)).toEqual(['vr:239']);
     expect(pack.questions.find((q) => q.id === 'vr:286')!.refs[0]!.key).toBe('E');
   });
 });

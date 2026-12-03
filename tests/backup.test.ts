@@ -54,7 +54,7 @@ describe('CSV du carnet (Google Sheet, référence unique)', () => {
     expect(report.rejected[0]!.reason).toMatch(/hors du livre/);
     const e620 = entries.find((e) => e.ref === 'og:620' && e.date === '2026-11-28')!;
     expect(e620).toMatchObject({ result: 'Faux', cause: 'Piège', minutes: 2.5, rule: 'Souligner la conclusion', j3DoneAt: '2026-12-01', j10DoneAt: null, source: 'official' });
-    expect(entries.find((e) => e.ref === 'vr:239')!.questionId).toBe('og:741'); // doublon de livres : même question
+    expect(entries.find((e) => e.ref === 'vr:239')!.questionId).toBe('vr:239'); // pas un doublon (décision du 3/12)
     const trainer = entries.find((e) => e.book === 'Entraîneur')!;
     expect(trainer).toMatchObject({ source: 'generated', ref: '', notion: 'Calcul mental — Carrés' });
   });

@@ -2,13 +2,19 @@
 // Le découpage en séances, le calendrier et le retard sont calculés dans schedule.ts.
 
 import type { BookId, Diff, QType, Section } from './books.ts';
-import type { LocalDate } from './dates.ts';
+import { addDays, compareLocal, isoWeekday, type LocalDate } from './dates.ts';
 
 export type Scenario = 'undecided' | 'A' | 'B' | 'A-retest';
 export type WeekScenario = 'common' | 'A' | 'B';
 /** none = sans chrono ; blocks = chrono par blocs de 10 ; strict = chrono strict. */
 export type Timed = 'none' | 'blocks' | 'strict';
-export type ItemKind = 'course' | 'range' | 'filter' | 'mock' | 'analysis' | 'review' | 'milestone' | 'test';
+export type ItemKind = 'course' | 'range' | 'filter' | 'mock' | 'analysis' | 'review' | 'milestone' | 'test' | 'generated';
+
+/** Séance de questions générées par le code (types et nombre). */
+export interface GenSpec {
+  types: QType[];
+  count: number;
+}
 
 export interface WeekDef {
   id: string;
@@ -65,6 +71,8 @@ export interface PlanItem {
   covers?: QType[];
   /** Questions explicites (éléments ajoutés par la règle 70/50, choisis à la validation). */
   refs?: string[];
+  /** Questions générées (V2.1) : générées au démarrage de la séance. */
+  gen?: GenSpec;
   /** Rang dans l'ordre de coupe pour un élément « filtre » entier (sinon calculé par question). */
   cutTier?: number;
   note?: string;
@@ -140,7 +148,7 @@ const BOOK_SHORT: Record<BookId, string> = { og: 'OG', qr: 'QRv', vr: 'VRv' };
 /** Jamais coupés : Data Insights et Critical Reasoning. */
 export const PROTECTED_TYPES = new Set<QType>(['DS', 'TPA', 'CR']);
 
-export const ITEMS: PlanItem[] = [
+const BASE_ITEMS: PlanItem[] = [
   // S1 — 28–29 nov.
   {
     id: 'S1-RESERVER-6-FEVR',
@@ -311,6 +319,43 @@ export const ITEMS: PlanItem[] = [
   },
   { id: 'S11-B-TEST', week: 'S11-B', kind: 'test', label: 'Test GMAT', date: '2027-02-06', protected: true, timed: 'strict' },
 ];
+
+/** Semaines qui reçoivent la séance générée du vendredi (décision du 2/12 : S4 à S10).
+ *  Pas S7-A (décision du 3/12) : le vendredi 8 janv. est la veille du test, relecture du carnet seulement. */
+const GEN_FRIDAY_WEEKS = ['S4', 'S5', 'S6', 'S7-B', 'S8-B', 'S9-B', 'S10-B'];
+/** Jours sans GMAT connus à la construction du plan (24–25 déc.) : la séance glisse au jour suivant. */
+const NO_GMAT: LocalDate[] = ['2026-12-24', '2026-12-25'];
+
+/** Types générés disponibles (V2.1a : TA et GI ; la MSR s'ajoutera en V2.1b). */
+export const GEN_DI_TYPES: QType[] = ['TA', 'GI'];
+
+/**
+ * Chaque vendredi de S4 à S10 : 10 questions TA/GI générées, comptées comme Data Insights,
+ * donc jamais coupées. Un vendredi sans GMAT (25 déc.) glisse au jour suivant de la même semaine.
+ */
+function fridayGenerated(): PlanItem[] {
+  return GEN_FRIDAY_WEEKS.map((id) => {
+    const w = WEEKS.find((x) => x.id === id)!;
+    let d = w.start;
+    while (isoWeekday(d) !== 5 && compareLocal(d, w.end) < 0) d = addDays(d, 1);
+    while (NO_GMAT.includes(d) && compareLocal(d, w.end) < 0) d = addDays(d, 1);
+    return {
+      id: `${id}-GEN-DI`,
+      week: id,
+      kind: 'generated' as const,
+      label: '10 questions Data Insights générées (TA / GI)',
+      section: 'DI' as const,
+      gen: { types: GEN_DI_TYPES, count: 10 },
+      minutes: 45,
+      date: d,
+      protected: true,
+      timed: w.timed === 'none' ? ('blocks' as const) : w.timed,
+      note: 'Questions générées par le code (Table Analysis, Graphics Interpretation) : absentes des livres.',
+    };
+  });
+}
+
+export const ITEMS: PlanItem[] = [...BASE_ITEMS, ...fridayGenerated()];
 
 /** Semaines d'un scénario. Tant que rien n'est décidé, on affiche B (le plus long) par défaut. */
 export function weeksFor(scenario: Scenario): WeekDef[] {

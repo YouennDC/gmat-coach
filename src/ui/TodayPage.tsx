@@ -6,7 +6,8 @@ import { decideCuts, markItemDone, parseRef, type CutProposal } from '../domain/
 import { buildToday, hm, type TodayItem } from '../domain/today';
 import { refLabel } from '../domain/books';
 import { usePlan } from './usePlan';
-import { resumeSession, startSession } from './sessionActions';
+import { resumeSession, startGeneratedSession, startSession } from './sessionActions';
+import type { GenType } from '../gen/index';
 import { InstallCard } from './InstallCard';
 import { daysBetween, localDateOf } from '../domain/dates';
 import { TEST_A_DATE } from '../domain/mocks';
@@ -103,6 +104,14 @@ export function TodayPage() {
               onStart={
                 it.kind === 'reviews' && it.reviews?.fit.length
                   ? () => void startSession({ refs: [...new Set(it.reviews!.fit.map((d) => d.entry.ref))], label: 'Révisions J+3 / J+10', review: true })
+                  : it.session?.gen && !it.done
+                  ? () =>
+                      void startGeneratedSession({
+                        types: it.session!.gen!.types as GenType[],
+                        count: it.session!.gen!.count,
+                        label: it.session!.label,
+                        planSessionId: it.session!.id,
+                      })
                   : it.session?.refs?.length && !it.done
                   ? () => {
                       const refs = it.session!.refs!.filter((r) => !ctx.done.has(canonical(r)));

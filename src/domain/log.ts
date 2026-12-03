@@ -75,21 +75,23 @@ export function resultOf(a: Pick<Attempt, 'correct' | 'guessed'>): Result {
 export const entryId = (attemptId: string) => `log-${attemptId}`;
 
 export function entryFromAttempt(a: Attempt, info: QuestionInfo | undefined, now: Date, source: LogEntry['source'] = 'official'): LogEntry {
-  const { book, n } = parseRef(a.ref);
+  const generated = a.source === 'generated' || a.ref.startsWith('gen:');
+  const { book, n } = generated ? { book: 'gen', n: 0 } : parseRef(a.ref);
   const result = resultOf(a);
   return {
     id: entryId(a.id),
     attemptId: a.id,
     questionId: a.questionId,
     ref: a.ref,
-    source,
+    // Question générée : même carnet, marquée, comptée à part (décision du 30/11).
+    source: generated ? 'generated' : source,
     date: a.localDate,
-    book: BOOKS[book as BookId]?.label ?? book,
+    book: generated ? 'Générateur' : BOOKS[book as BookId]?.label ?? book,
     n,
     section: TYPES[a.type].section,
     type: a.type,
-    notion: info?.notion ?? '',
-    family: info?.family ?? '',
+    notion: generated ? `${TYPES[a.type].label} généré, niveau ${a.level ?? '?'}` : info?.notion ?? '',
+    family: generated ? a.type : info?.family ?? '',
     result,
     // Pré-rempli : une réponse juste mais lente vient probablement du temps (modifiable).
     cause: result === 'Juste mais lent' ? 'Temps' : null,

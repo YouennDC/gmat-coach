@@ -3,7 +3,6 @@ import { addDays, compareLocal, isoWeekday } from '../src/domain/dates';
 import { ITEMS, PLAN_START, WEEKS, weeksFor, type Scenario } from '../src/domain/plan';
 import {
   acceptCuts,
-  applyBackToCourse,
   buildPlan,
   canonical,
   chunkSizes,
@@ -411,8 +410,27 @@ describe('décision du 30/11 : notion, blocs de fin de créneau, débordement', 
   it('le remplissage réduit fortement le débordement', () => {
     const plan = buildPlan(ctx('2026-12-01', {}, { rebaseOn: '2026-12-01' }));
     const overflowMin = plan.overflow.reduce((s, x) => s + x.minutes, 0);
-    expect(overflowMin).toBeLessThan(10 * 60);
-    expect(plan.overflow.every((s) => ['S10-B', 'S11-B'].includes(s.week))).toBe(true);
+    // Les 7 vendredis générés (45 min, décision du 2/12) ajoutent ≈ 5 h 15 : le débordement reste borné
+    // et passe par l'ordre de coupe ; il ne touche que la fin du plan.
+    expect(overflowMin).toBeLessThan(13 * 60);
+    expect(plan.overflow.every((s) => ['S9-B', 'S10-B', 'S11-B'].includes(s.week))).toBe(true);
+  });
+
+  it('vendredis S4 à S10 : 10 questions TA/GI générées, Data Insights, jamais coupées', () => {
+    const plan = buildPlan(ctx('2026-11-28'));
+    const gen = plan.sessions.filter((s) => s.kind === 'generated');
+    expect(gen.map((s) => s.week)).toEqual(['S4', 'S5', 'S6', 'S7-B', 'S8-B', 'S9-B', 'S10-B']);
+    expect(gen.map((s) => s.date)).toEqual(['2026-12-18', '2026-12-26', '2027-01-01', '2027-01-08', '2027-01-15', '2027-01-22', '2027-01-29']);
+    // Le 25 déc. (sans GMAT) glisse au samedi 26.
+    expect(gen.every((s) => s.protected && s.minutes === 45 && s.gen?.count === 10 && s.gen.types.join() === 'TA,GI')).toBe(true);
+    for (const s of gen.filter((x) => x.date !== '2026-12-26')) expect(isoWeekday(s.date!)).toBe(5);
+    // Scénario A : rien le vendredi 8 janv. (veille du test : relecture du carnet seulement, décision du 3/12).
+    const a = buildPlan(ctx('2026-11-28', {}, { scenario: 'A' }));
+    expect(a.sessions.filter((s) => s.kind === 'generated').map((s) => s.week)).toEqual(['S4', 'S5', 'S6']);
+    expect(a.sessions.filter((s) => s.date === '2027-01-08').map((s) => s.kind)).not.toContain('generated');
+    // Jamais proposé à la coupe.
+    const p = proposeCuts(buildPlan(ctx('2026-12-01')), ctx('2026-12-01'));
+    expect(p?.groups.flatMap((g) => g.items).some((id) => id.includes('GEN-DI')) ?? false).toBe(false);
   });
 
   it('débordement : proposé à la coupe, puis plus reproposé après refus tant qu’il n’augmente pas', () => {
@@ -565,31 +583,21 @@ function daysBetweenLocal(a: string, b: string): number {
   return Math.round((Date.parse(`${b}T12:00:00Z`) - Date.parse(`${a}T12:00:00Z`)) / 86_400_000);
 }
 
-describe('question bloquée : VRv 239 / OG 741 (en attente de décision)', () => {
-  it('jamais planifiée, sous aucune de ses deux références', () => {
-    for (const sc of ['B', 'A', 'A-retest'] as const) {
-      const p = buildPlan(ctx('2026-11-28', {}, { scenario: sc }));
-      const refs = p.sessions.flatMap((s) => s.refs ?? []);
-      expect(refs).not.toContain('og:741');
-      expect(refs).not.toContain('vr:239');
-    }
-  });
-
-  it('signalée sur sa plage ; les autres questions de la plage restent planifiées', () => {
+describe('VRv 239 / OG 741 : deux entrées distinctes (décision du 3/12)', () => {
+  it('OG 741 planifiée normalement dans sa plage, sans blocage', () => {
     const p = buildPlan(ctx('2026-11-28'));
     const it = p.weeks.flatMap((w) => w.items).find((i) => i.item.id === 'S8-B-CR-OG-738-770')!;
-    expect(it.blocked).toEqual(['og:741']);
-    expect(it.total).toBe(32); // 33 − 1
-    expect(it.refs).toContain('og:740');
+    expect(it.blocked ?? []).toEqual([]);
+    expect(it.total).toBe(33);
+    expect(p.sessions.flatMap((s) => s.refs ?? [])).toContain('og:741');
   });
 
-  it('exclue des séances composées et du retour au cours', () => {
-    const c = ctx('2027-01-12', {}, { scenario: 'B', rebaseOn: '2027-01-12' });
-    const r = composeSession({ book: 'og', mode: 'range', range: '738-745', onlyNew: false, onlyFailed: false }, catalog, new Set(), new Set());
-    expect(r).not.toContain('og:741');
-    expect(r).toContain('og:742');
-    const st = applyBackToCourse({ ...c, catalog: catalog.filter((q) => q.type === 'CR' && q.diff === 'H') }, 'CR', 'H', undefined, 'OG ch.7');
-    // CR Hard → 10 CR Medium : og:741 (Hard) n'est de toute façon pas candidat ; on vérifie l'absence générale.
-    expect(st.extraItems.flatMap((i) => i.refs ?? [])).not.toContain('og:741');
+  it('chacune est sa propre question : faire l’une ne rend pas l’autre « faite »', () => {
+    expect(canonical('vr:239')).toBe('vr:239');
+    expect(canonical('vr:155')).toBe('og:667'); // le vrai doublon reste fusionné
+    const r = composeSession({ book: 'vr', mode: 'range', range: '236-240', onlyNew: true, onlyFailed: false }, catalog, new Set(['og:741']), new Set());
+    expect(r).toContain('vr:239');
+    const o = composeSession({ book: 'og', mode: 'range', range: '738-745', onlyNew: true, onlyFailed: false }, catalog, new Set(['vr:239']), new Set());
+    expect(o).toContain('og:741');
   });
 });

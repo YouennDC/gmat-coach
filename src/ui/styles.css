@@ -16,6 +16,14 @@
   --radius: 10px;
   --font: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --mono: ui-monospace, 'SF Mono', Menlo, monospace;
+  /* Graphiques générés : palette distinguable par les daltoniens (inspirée d'Okabe-Ito). */
+  --chart-1: #0072b2;
+  --chart-2: #d55e00;
+  --chart-3: #009e73;
+  --chart-4: #cc79a7;
+  --chart-5: #e69f00;
+  --chart-6: #56b4e9;
+  --grid: #e3e7ed;
   color-scheme: light dark;
 }
 
@@ -31,6 +39,13 @@
     --ok: #6fd19a;
     --ko: #ff8a80;
     --warn: #f2c063;
+    --chart-1: #56b4e9;
+    --chart-2: #f0a35e;
+    --chart-3: #3fd0a4;
+    --chart-4: #e7a3c9;
+    --chart-5: #f4c542;
+    --chart-6: #9fd3f5;
+    --grid: #2b384b;
   }
 }
 
@@ -961,4 +976,173 @@ h2.inline {
 
 .day-name {
   font-weight: 600;
+}
+
+/* ---------- V2.1a : questions générées (TA, GI) ---------- */
+.gen {
+  display: grid;
+  gap: 8px;
+}
+
+.gen-title {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.ta-wrap {
+  max-height: 55vh;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.ta {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.ta th,
+.ta td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.ta th[scope='row'],
+.ta thead th:first-child {
+  text-align: left;
+}
+
+.ta thead th {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  z-index: 1;
+  padding: 0;
+}
+
+.sort {
+  width: 100%;
+  min-height: 44px;
+  padding: 4px 8px;
+  border: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-weight: 700;
+  text-align: inherit;
+  cursor: pointer;
+}
+
+.statements {
+  margin: 0;
+  padding-left: 20px;
+  display: grid;
+  gap: 10px;
+}
+
+.statements li p {
+  margin: 0 0 6px;
+}
+
+.statements li.st-ok {
+  border-left: 3px solid var(--ok);
+  padding-left: 8px;
+}
+
+.statements li.st-ko {
+  border-left: 3px solid var(--ko);
+  padding-left: 8px;
+}
+
+.yn {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  max-width: 360px;
+}
+
+.ans.small-ans {
+  min-height: 44px;
+  font-size: 0.95rem;
+}
+
+.gi-sentence {
+  line-height: 2.4;
+}
+
+.gi-sentence select {
+  min-height: 44px;
+  margin: 0 4px;
+  padding: 0 8px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  max-width: 100%;
+}
+
+.chart {
+  margin: 0;
+}
+
+.chart svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.chart .grid {
+  stroke: var(--grid);
+}
+
+.chart .axis {
+  stroke: var(--text);
+  stroke-width: 1.5;
+}
+
+.chart .tick,
+.chart .axis-label,
+.chart .chart-title {
+  fill: var(--text);
+  font-family: var(--font);
+}
+
+.chart .tick {
+  font-size: 13px;
+}
+
+.chart .muted-tick {
+  fill: var(--muted);
+  font-size: 11px;
+}
+
+.chart .axis-label {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.chart .chart-title {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 0.9rem;
+}
+
+.legend i {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 6px;
+  border-radius: 2px;
+  vertical-align: -1px;
 }

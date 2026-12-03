@@ -16,16 +16,23 @@ import {
   syncLogDb,
   saveSession,
   savePlanState,
+  saveSettings,
   type StoredQuestion,
 } from '../db/db';
+import { GEN_LABEL, GEN_TYPES, gradeGenerated, isComplete, isGenRef, regenerate, type GenResponse, type GenType, type GeneratedQuestion } from '../gen/index';
+import { GenView } from './GenView';
+import { markItemDone } from '../domain/schedule';
 import { BOOKS, DIFFS, TYPES, refLabel, type AnswerKey, type BookId, type Diff, type QType } from '../domain/books';
 import { localDateOf, today as todayLocal } from '../domain/dates';
 import { applyBackToCourse, applyLevelUp, buildPlan, type CatalogQ, type PlanContext } from '../domain/schedule';
 import {
   COURSE,
   STATUS_LABEL,
+  adviseGenerators,
   adviseRule,
   composeSession,
+  genGroupsOf,
+  isGenerated,
   diffOf,
   grade,
   groupsOf,
@@ -46,7 +53,7 @@ import type { Settings } from '../domain/settings';
 import { Calculator } from './Calculator';
 import { LogEditor } from './LogEditor';
 import { missingRule, type LogEntry } from '../domain/log';
-import { abandonSession, preferredMode, rememberMode, resumeSession, startSession, type CorrectionMode } from './sessionActions';
+import { abandonSession, preferredMode, rememberMode, resumeSession, startGeneratedSession, startSession, type CorrectionMode } from './sessionActions';
 import { useWakeLock } from './useWakeLock';
 
 const mmss = (s: number) => {
@@ -127,6 +134,57 @@ export function SessionPage() {
 // Composer une séance
 // ---------------------------------------------------------------------------
 
+/** Générateurs (V2.1a) : TA et GI en anglais, niveau courant ajusté par la règle 70/50 ou niveau imposé. */
+function GeneratorsCard({ settings, mode, onStarted }: { settings: Settings; mode: CorrectionMode; onStarted: () => void }) {
+  const [types, setTypes] = useState<GenType[]>(['TA', 'GI']);
+  const [level, setLevel] = useState<number | null>(null);
+  const [count, setCount] = useState(10);
+  const toggle = (t: GenType) => setTypes((x) => (x.includes(t) ? x.filter((y) => y !== t) : [...x, t]));
+  return (
+    <section class="card" data-testid="generators">
+      <h2>Générateurs (Data Insights)</h2>
+      <p class="muted small">
+        Questions générées par le code, en anglais, absentes de tes livres. Une seule bonne réponse, vérifiée par le code. Marquées « générée »,
+        statistiques à part.
+      </p>
+      <div class="chips" role="group" aria-label="Types générés">
+        {GEN_TYPES.map((t) => (
+          <button key={t} class={`chip-btn ${types.includes(t) ? 'on' : ''}`} aria-pressed={types.includes(t)} onClick={() => toggle(t)}>
+            {GEN_LABEL[t]} · niv. {settings.genLevels[t] ?? 1}
+          </button>
+        ))}
+      </div>
+      <div class="chips" role="group" aria-label="Niveau">
+        <button class={`chip-btn ${level === null ? 'on' : ''}`} aria-pressed={level === null} onClick={() => setLevel(null)}>
+          Niveau automatique
+        </button>
+        {[1, 2, 3, 4, 5].map((l) => (
+          <button key={l} class={`chip-btn ${level === l ? 'on' : ''}`} aria-pressed={level === l} onClick={() => setLevel(l)}>
+            {l}
+          </button>
+        ))}
+      </div>
+      <div class="chips" role="group" aria-label="Nombre de questions">
+        {[5, 10, 20].map((n) => (
+          <button key={n} class={`chip-btn ${count === n ? 'on' : ''}`} aria-pressed={count === n} onClick={() => setCount(n)}>
+            {n} questions
+          </button>
+        ))}
+      </div>
+      <button
+        class="btn primary wide"
+        disabled={!types.length}
+        data-testid="start-generated"
+        onClick={async () => {
+          if (await startGeneratedSession({ types, count, level: level ?? undefined, mode })) onStarted();
+        }}
+      >
+        Générer {count} questions
+      </button>
+    </section>
+  );
+}
+
 function Composer({ env, onStarted }: { env: Env; onStarted: () => void }) {
   const catalog = env.catalog!;
   const [f, setF] = useState<Filters>({ book: 'og', mode: 'range', range: '', parity: 'all', types: [], diffs: [], families: [], onlyNew: true, onlyFailed: false, count: 15 });
@@ -146,6 +204,7 @@ function Composer({ env, onStarted }: { env: Env; onStarted: () => void }) {
 
   return (
     <div class="composer">
+      <GeneratorsCard settings={env.settings} mode={mode} onStarted={onStarted} />
       <section class="card">
         <h2>Composer une séance</h2>
         <div class="chips" role="group" aria-label="Livre">
@@ -253,7 +312,10 @@ function Composer({ env, onStarted }: { env: Env; onStarted: () => void }) {
 
 interface QInfo {
   ref: string;
-  q: StoredQuestion;
+  /** Question des livres (absente pour une question générée). */
+  q?: StoredQuestion;
+  /** Question générée par le code (TA, GI), régénérée depuis son identifiant. */
+  gen?: GeneratedQuestion;
   key: AnswerKey | null;
   type: QType;
   passage?: string;
@@ -266,6 +328,9 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
   const [info, setInfo] = useState<QInfo[] | null>(null);
   const [sel, setSel] = useState<AnswerKey | null>(null);
   const [tpa, setTpa] = useState<{ col1: boolean | null; col2: boolean | null }>({ col1: null, col2: null });
+  // Réponse en cours à une question générée, rattachée à l'identifiant de SA question : au passage à la
+  // question suivante, une réponse de la question précédente n'est jamais réutilisée.
+  const [genState, setGenState] = useState<{ ref: string; r: GenResponse } | null>(null);
   const [guessed, setGuessed] = useState(false);
   const [feedback, setFeedback] = useState<{ correct: boolean; key: AnswerKey | null; explPage: number | null } | null>(null);
   const [showCalc, setShowCalc] = useState(false);
@@ -280,7 +345,11 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
     void (async () => {
       const d = await db();
       const list = await Promise.all(
-        rec.refs.map(async (ref) => {
+        rec.refs.map(async (ref): Promise<QInfo> => {
+          if (isGenRef(ref)) {
+            const gen = regenerate(ref);
+            return { ref, gen, key: null, type: gen.kind, explPage: null };
+          }
           const q = (await getQuestionByRef(d, ref))!;
           const r = q.refs.find((x) => x.ref === ref)!;
           return { ref, q, key: r.key, type: q.type, passage: r.passage, explPage: r.explPage };
@@ -321,12 +390,16 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
   const target = targetFor(rec.refs, i, settings, passageOf);
   const firstOfPassage = cur.type === 'RC' && (i === 0 || info[i - 1]!.passage !== cur.passage);
   const t = feedback ? clock.current.acc : elapsed();
-  const isTpa = cur.key === null;
-  const canValidate = isTpa ? tpa.col1 !== null && tpa.col2 !== null : sel !== null;
+  const genResp = genState?.ref === cur.ref ? genState.r : null;
+  const updateGen = (fn: (prev: GenResponse | null) => GenResponse) =>
+    setGenState((prev) => ({ ref: cur.ref, r: fn(prev?.ref === cur.ref ? prev.r : null) }));
+  const isTpa = !cur.gen && cur.key === null;
+  const canValidate = cur.gen ? isComplete(cur.gen, genResp) : isTpa ? tpa.col1 !== null && tpa.col2 !== null : sel !== null;
   const di = isDataInsights(cur.ref);
 
   const nextQuestion = async (base: SessionRecord) => {
     setSel(null);
+    setGenState(null);
     setGuessed(false);
     setTpa({ col1: null, col2: null });
     setFeedback(null);
@@ -340,18 +413,21 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
     const seconds = Math.round(elapsed() * 10) / 10;
     clock.current = { acc: seconds, since: null };
     const ans: SessionAnswer = {
-      answer: isTpa ? null : sel,
+      answer: cur.gen || isTpa ? null : sel,
       tpa: isTpa ? { col1: !!tpa.col1, col2: !!tpa.col2 } : undefined,
+      response: cur.gen ? genResp! : undefined,
       guessed,
       seconds,
       attemptId: uuid(),
     };
-    const correct = grade(cur.key, ans);
+    // Question générée : juste seulement si toutes les affirmations / tous les menus sont justes.
+    const correct = cur.gen ? gradeGenerated(cur.gen, genResp!) : grade(cur.key, ans);
     const now = new Date();
     const attempt: Attempt = {
       id: ans.attemptId,
-      questionId: cur.q.id,
+      questionId: cur.gen ? cur.ref : cur.q!.id,
       ref: cur.ref,
+      ...(cur.gen ? { source: 'generated' as const, level: cur.gen.level, response: genResp! } : {}),
       sessionId: rec.id,
       at: now.toISOString(),
       localDate: localDateOf(now, settings.timeZone),
@@ -381,7 +457,9 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
     }
     // Révisions J+3/J+10 : pas de règle 70/50 (ce n'est pas une série d'un type).
     const prev = (await getDoneSessions(d)).filter((s) => !s.review);
-    const groups = groupsOf(attempts);
+    // Questions officielles et générées : règles 70/50 séparées (statistiques séparées).
+    const official = attempts.filter((a) => !isGenerated(a));
+    const groups = groupsOf(official);
     const familyOf = (id: string) => props.catalog.find((q) => q.id === id)?.refs[0]?.family;
     const advice = base.review
       ? []
@@ -389,17 +467,36 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
           groups,
           (key) => prev.flatMap((s) => s.result?.groups.filter((g) => g.key === key) ?? []),
           settings,
-          attempts,
+          official,
           familyOf,
         );
+    // Générateurs : ajustement automatique du niveau (message + « Annuler »), décision du 2/12.
+    const genGroups = genGroupsOf(attempts);
+    const s0 = await getSettings(d);
+    const genAdjust = base.review
+      ? []
+      : adviseGenerators(genGroups, (type) => prev.flatMap((s) => s.result?.genGroups?.filter((g) => g.key === type) ?? []), s0.genLevels, s0);
+    if (genAdjust.length) {
+      const now = new Date().toISOString();
+      await saveSettings(d, {
+        ...s0,
+        genLevels: { ...s0.genLevels, ...Object.fromEntries(genAdjust.map((g) => [g.type, g.to])) },
+        genLevelLog: [...s0.genLevelLog, ...genAdjust.map((g) => ({ at: now, type: g.type, from: g.from, to: g.to, sessionId: base.id }))].slice(-50),
+      });
+    }
     const done: SessionRecord = {
       ...base,
       state: 'done',
       endedAt: new Date().toISOString(),
-      result: { ...summarize(attempts), groups, advice },
+      result: { ...summarize(attempts), groups, advice, genGroups, genAdjust },
       updatedAt: new Date().toISOString(),
     };
     await saveSession(d, done);
+    // Séance générée du plan (vendredi) : l'élément du plan est fait.
+    if (base.planSessionId && base.refs.every(isGenRef)) {
+      const st = await getPlanState(d);
+      await savePlanState(d, markItemDone(st, base.planSessionId, base.localDate, true));
+    }
     // Carnet : nouvelles lignes et révisions cochées ou relancées.
     await syncLogDb(d, settings);
     props.onFinish(done);
@@ -436,7 +533,12 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
             {firstOfPassage ? ' · 1re question : +1 min 30 de lecture dans la cible' : ''}
           </p>
         )}
-        <p class="muted small">L’énoncé est dans ton PDF ({BOOKS[cur.ref.split(':')[0] as BookId].label}, n° {cur.ref.split(':')[1]}).</p>
+        {cur.gen ? (
+          <GenView key={cur.ref} q={cur.gen} response={genResp ?? (feedback ? rec.answers[i]?.response ?? null : null)} onChange={updateGen} feedback={!!feedback} />
+        ) : (
+          <p class="muted small">L’énoncé est dans ton PDF ({BOOKS[cur.ref.split(':')[0] as BookId].label}, n° {cur.ref.split(':')[1]}).</p>
+        )}
+        {cur.gen && <p class="muted small">Question générée par le code (anglais) — statistiques séparées des questions officielles.</p>}
         {wake === 'unsupported' && <p class="muted small">Écran : garde-le allumé toi-même (verrou d’écran non pris en charge ici).</p>}
         {di && (
           <button class="btn" aria-expanded={showCalc} onClick={() => setShowCalc((x) => !x)} data-testid="calc-toggle">
@@ -461,6 +563,7 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
 
       <footer class="answer-bar">
         {!feedback &&
+          !cur.gen &&
           (isTpa ? (
             <div class="tpa" data-testid="tpa">
               {(['col1', 'col2'] as const).map((c, k) => (
@@ -595,7 +698,9 @@ function Results({ rec, settings, onClose }: { rec: SessionRecord; settings: Set
         </section>
       )}
 
-      <section class="card" data-testid="rule" hidden={rec.review}>
+      {(r.genAdjust?.length ?? 0) > 0 && <GenAdjustCard rec={rec} />}
+
+      <section class="card" data-testid="rule" hidden={rec.review || advice.length === 0}>
         <h2>Règle 70/50</h2>
         <ul class="advice">
           {advice.map((a, k) => (
@@ -655,8 +760,17 @@ function Results({ rec, settings, onClose }: { rec: SessionRecord; settings: Set
               {attempts.map((a) => (
                 <tr key={a.id} class={`st-${a.status}`}>
                   <td>{refLabel(a.ref)}</td>
-                  <td>{a.answer ?? (a.tpa ? `${a.tpa.col1 ? 'J' : 'F'} / ${a.tpa.col2 ? 'J' : 'F'}` : '—')}</td>
-                  <td>{a.answer === null ? 'livre' : <KeyOf refId={a.ref} />}</td>
+                  {isGenerated(a) ? (
+                    <>
+                      <td>{genScore(a)}</td>
+                      <td>générée</td>
+                    </>
+                  ) : (
+                    <>
+                      <td>{a.answer ?? (a.tpa ? `${a.tpa.col1 ? 'J' : 'F'} / ${a.tpa.col2 ? 'J' : 'F'}` : '—')}</td>
+                      <td>{a.answer === null ? 'livre' : <KeyOf refId={a.ref} />}</td>
+                    </>
+                  )}
                   <td class={a.seconds > a.targetSec ? 'warn-text' : ''}>
                     {mmss(a.seconds)} / {mmss(a.targetSec)}
                   </td>
@@ -674,6 +788,57 @@ function Results({ rec, settings, onClose }: { rec: SessionRecord; settings: Set
         Retour
       </button>
     </div>
+  );
+}
+
+/** « 2/3 justes » : détail d'une question générée (affirmations ou menus justes). */
+function genScore(a: Attempt): string {
+  try {
+    const q = regenerate(a.ref);
+    const r = a.response;
+    if (!r) return '—';
+    const ok = q.kind === 'TA' ? q.statements.filter((s, i) => r.answers[i] === s.answer).length : q.blanks.filter((b, i) => r.answers[i] === b.answer).length;
+    const n = q.kind === 'TA' ? q.statements.length : q.blanks.length;
+    return `${ok}/${n} juste${ok > 1 ? 's' : ''}`;
+  } catch {
+    return '—';
+  }
+}
+
+/** Ajustements automatiques du niveau des générateurs, avec « Annuler » (décision du 2/12). */
+function GenAdjustCard({ rec }: { rec: SessionRecord }) {
+  const [undone, setUndone] = useState<Set<string>>(new Set());
+  const undo = async (type: QType, from: number, to: number) => {
+    const d = await db();
+    const s = await getSettings(d);
+    // On ne revient en arrière que si le niveau n'a pas changé depuis.
+    if ((s.genLevels[type] ?? 1) === to) {
+      await saveSettings(d, {
+        ...s,
+        genLevels: { ...s.genLevels, [type]: from },
+        genLevelLog: s.genLevelLog.map((l) => (l.sessionId === rec.id && l.type === type ? { ...l, undone: true } : l)),
+      });
+    }
+    setUndone((x) => new Set(x).add(type));
+  };
+  return (
+    <section class="card" data-testid="gen-adjust">
+      <h2>Niveau des générateurs</h2>
+      <ul class="advice">
+        {rec.result!.genAdjust!.map((g) => (
+          <li key={g.type}>
+            <p>{g.text}</p>
+            {undone.has(g.type) ? (
+              <p class="muted small">Annulé : niveau {g.from} conservé.</p>
+            ) : (
+              <button class="btn" onClick={() => void undo(g.type, g.from, g.to)}>
+                Annuler (rester au niveau {g.from})
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

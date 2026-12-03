@@ -65,6 +65,10 @@ export interface Settings {
   exportReminderDays: number;
   /** « École prioritaire (deadline 15 janv.) » : demandé à la validation du mock 2, modifiable dans Plus. null = pas encore répondu. */
   schoolPriority: boolean | null;
+  /** Niveau courant (1 à 5) de chaque générateur, ajusté automatiquement par la règle 70/50. */
+  genLevels: Partial<Record<QType, number>>;
+  /** Derniers ajustements automatiques (pour « Annuler »). */
+  genLevelLog: Array<{ at: string; type: QType; from: number; to: number; sessionId: string; undone?: boolean }>;
   lastExportAt: string | null;
   updatedAt: string;
 }
@@ -95,7 +99,7 @@ export function defaultSettings(now: Date = new Date()): Settings {
       sectionMax: 90,
       maxAnswerChanges: 3,
     },
-    targetSec: { PS: 128, DS: 135, TPA: 135, RC: 117, CR: 117 },
+    targetSec: { PS: 128, DS: 135, TPA: 135, RC: 117, CR: 117, TA: 135, GI: 135 },
     rcReadBonusSec: 90,
     slowLogSec: 180,
     week: {
@@ -121,6 +125,8 @@ export function defaultSettings(now: Date = new Date()): Settings {
     timeShare: { Quant: 1 / 3, Verbal: 1 / 3, DI: 1 / 3 },
     exportReminderDays: 3,
     schoolPriority: null,
+    genLevels: { TA: 1, GI: 1 },
+    genLevelLog: [],
     lastExportAt: null,
     updatedAt: now.toISOString(),
   };

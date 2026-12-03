@@ -14,7 +14,7 @@ import {
   saveSettings,
 } from '../src/db/db';
 import { markItemDone } from '../src/domain/schedule';
-import { addAttempt, doneMap, failedSet, getAttempts, getInProgressSession, saveSession } from '../src/db/db';
+import { addAttempt, doneMap, failedSet, getAttempts, getInProgressSession, saveSession, splitStored } from '../src/db/db';
 import type { Attempt, SessionRecord } from '../src/domain/session';
 import { defaultSettings, withDefaults } from '../src/domain/settings';
 import { fakePack } from './fixtures/fakeAtelier';
@@ -25,12 +25,13 @@ beforeEach(() => {
 });
 
 describe('IndexedDB — pack', () => {
-  it('importe 1 296 questions et retrouve un doublon par ses deux références', async () => {
+  it('importe 1 297 questions et retrouve un doublon par ses deux références', async () => {
     const db = await openCoachDb();
     const info = await importPack(db, fakePack(), new Date('2026-11-30T20:00:00Z'));
-    expect(info.counts.distinct).toBe(1296);
-    expect(await countQuestions(db)).toBe(1296);
-    expect((await getQuestionByRef(db, 'vr:239'))?.id).toBe('og:741');
+    expect(info.counts.distinct).toBe(1297);
+    expect(await countQuestions(db)).toBe(1297);
+    expect((await getQuestionByRef(db, 'vr:155'))?.id).toBe('og:667');
+    expect((await getQuestionByRef(db, 'vr:239'))?.id).toBe('vr:239');
     expect((await getQuestionByRef(db, 'og:741'))?.id).toBe('og:741');
     expect((await getPackInfo(db))?.importedAt).toBe('2026-11-30T20:00:00.000Z');
   });
@@ -39,7 +40,7 @@ describe('IndexedDB — pack', () => {
     const db = await openCoachDb();
     await importPack(db, fakePack(1));
     await importPack(db, fakePack(2));
-    expect(await countQuestions(db)).toBe(1296);
+    expect(await countQuestions(db)).toBe(1297);
   });
 
   it('les données survivent à la fermeture de la base', async () => {
@@ -47,14 +48,16 @@ describe('IndexedDB — pack', () => {
     await importPack(db, fakePack());
     db.close();
     const again = await openCoachDb();
-    expect(await countQuestions(again)).toBe(1296);
+    expect(await countQuestions(again)).toBe(1297);
   });
 });
 
 describe('réglages', () => {
   it('valeurs par défaut de CLAUDE.md', async () => {
     const s = await getSettings(await openCoachDb());
-    expect(s.targetSec).toEqual({ PS: 128, DS: 135, TPA: 135, RC: 117, CR: 117 });
+    // TA et GI (générés, Data Insights) : 2 min 15 comme les autres types DI.
+    expect(s.targetSec).toEqual({ PS: 128, DS: 135, TPA: 135, RC: 117, CR: 117, TA: 135, GI: 135 });
+    expect(s.genLevels).toEqual({ TA: 1, GI: 1 });
     expect(s.slowLogSec).toBe(180); // ligne au carnet au-delà de 3 min
     expect(s.format.sections.Quant).toMatchObject({ questions: 21, minutes: 45, calculator: false });
     expect(s.format.sections.DI.calculator).toBe(true);
@@ -85,14 +88,56 @@ describe('réglages', () => {
 });
 
 describe('migrations et état du plan', () => {
-  it('migration v1 → v6 : le pack et les réglages importés en V1.1 sont conservés', async () => {
+  it('migration v6 → v7 : VRv 239 / OG 741 séparées dans un pack importé avant le 3/12', async () => {
+    // Pack « ancien » : og:741 et vr:239 fusionnées en une entrée (comme sur les appareils avant V2.1a).
+    const old = fakePack();
+    const og = old.questions.find((q) => q.id === 'og:741')!;
+    const vrIdx = old.questions.findIndex((q) => q.id === 'vr:239');
+    og.refs.push(old.questions[vrIdx]!.refs[0]!);
+    old.questions.splice(vrIdx, 1);
+    old.counts = { ...old.counts, distinct: 1296, keyed: 1248, duplicatesMerged: 2 };
+    const v6 = await openCoachDb('gmat-coach', 6);
+    await importPack(v6, old);
+    expect((await getQuestionByRef(v6, 'vr:239'))?.id).toBe('og:741');
+    const att = (id: string, ref: string) => ({ id, questionId: 'og:741', ref, sessionId: 's', at: '2026-12-01T08:00:00Z', localDate: '2026-12-01' }) as never;
+    await addAttempt(v6, att('a1', 'vr:239'));
+    await addAttempt(v6, att('a2', 'og:741'));
+    await v6.put('logEntries', { id: 'l1', attemptId: 'a1', questionId: 'og:741', ref: 'vr:239', date: '2026-12-01' } as never);
+    v6.close();
+
+    const v7 = await openCoachDb();
+    expect(v7.version).toBe(7);
+    expect(await countQuestions(v7)).toBe(1297);
+    const q741 = (await getQuestionByRef(v7, 'og:741'))!;
+    const q239 = (await getQuestionByRef(v7, 'vr:239'))!;
+    expect(q741.id).toBe('og:741');
+    expect(q741.refIds).toEqual(['og:741']);
+    expect(q239).toMatchObject({ id: 'vr:239', refIds: ['vr:239'], type: 'CR', diff: 'H', section: 'Verbal', selfGraded: false });
+    expect((await getQuestionByRef(v7, 'vr:155'))?.id).toBe('og:667'); // le vrai doublon ne bouge pas
+    const atts = await getAttempts(v7);
+    expect(atts.find((a) => a.id === 'a1')!.questionId).toBe('vr:239');
+    expect(atts.find((a) => a.id === 'a2')!.questionId).toBe('og:741');
+    expect(((await v7.get('logEntries', 'l1')) as { questionId: string }).questionId).toBe('vr:239');
+    expect((await getPackInfo(v7))!.counts).toMatchObject({ distinct: 1297, keyed: 1249, duplicatesMerged: 1 });
+    // Idempotente : une réouverture ne change rien.
+    v7.close();
+    expect(await countQuestions(await openCoachDb())).toBe(1297);
+  });
+
+  it('splitStored : rien à séparer si la référence est seule', () => {
+    const q = { id: 'og:1', refs: [{ ref: 'og:1' }], refIds: ['og:1'] } as never;
+    expect(splitStored(q, 'og:1')).toBeNull();
+    expect(splitStored(q, 'vr:9')).toBeNull();
+  });
+
+  it('migration v1 → v7 : le pack et les réglages importés en V1.1 sont conservés', async () => {
     const v1 = await openCoachDb('gmat-coach', 1);
     await importPack(v1, fakePack());
     await saveSettings(v1, { ...(await getSettings(v1)), exportReminderDays: 5 });
     expect(v1.objectStoreNames.contains('plan')).toBe(false);
     v1.close();
     const v2 = await openCoachDb();
-    expect(v2.version).toBe(6);
+    expect(v2.version).toBe(7);
     expect(v2.objectStoreNames.contains('tombstones')).toBe(true);
     expect(v2.objectStoreNames.contains('logEntries')).toBe(true);
     expect(v2.objectStoreNames.contains('mocks')).toBe(true);
@@ -101,7 +146,7 @@ describe('migrations et état du plan', () => {
     expect(v2.objectStoreNames.contains('attempts')).toBe(true);
     expect(v2.objectStoreNames.contains('sessions')).toBe(true);
     expect(v2.objectStoreNames.contains('plan')).toBe(true);
-    expect(await countQuestions(v2)).toBe(1296);
+    expect(await countQuestions(v2)).toBe(1297);
     expect((await getSettings(v2)).exportReminderDays).toBe(5);
     expect((await getSettings(v2)).slowLogSec).toBe(180);
     expect((await getPlanState(v2)).scenario).toBe('undecided');
@@ -119,7 +164,7 @@ describe('migrations et état du plan', () => {
     expect(await getCatalog(db)).toBeNull();
     await importPack(db, fakePack());
     const cat = (await getCatalog(db))!;
-    expect(cat).toHaveLength(1296);
+    expect(cat).toHaveLength(1297);
     expect(cat[0]!.id).toBe('og:1');
     expect(JSON.stringify(cat)).not.toMatch(/"key"/);
   });

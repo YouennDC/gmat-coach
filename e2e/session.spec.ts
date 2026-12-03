@@ -208,14 +208,14 @@ test('vrai pack (local) : CR OG 620–634 corrigée en concordance avec le pack'
   await expect(page.getByTestId('score')).toHaveText('12 / 15');
 });
 
-test('VRv 239 / OG 741 bloquée : exclue des séances, signalée dans le Plan', async ({ page }) => {
+test('VRv 239 / OG 741 : deux questions distinctes, plus aucun blocage', async ({ page }) => {
   await page.clock.setFixedTime(at('2026-11-28T09:00:00+01:00'));
   await importPack(page, FAKE);
   await page.getByRole('link', { name: 'Séance' }).tap();
   await page.getByTestId('range-input').fill('738-745');
-  await expect(page.getByTestId('compose-preview')).toContainText('7 questions');
+  await expect(page.getByTestId('compose-preview')).toContainText('8 questions');
   await page.getByRole('link', { name: 'Plan' }).tap();
-  await expect(page.getByTestId('blocked')).toContainText('VRv 239 / OG 741');
+  await expect(page.getByTestId('blocked')).toHaveCount(0);
   await page.locator('details[data-week="S8-B"] summary').tap();
-  await expect(page.locator('[data-item="S8-B-CR-OG-738-770"]')).toContainText('OG 741 bloquée');
+  await expect(page.locator('[data-item="S8-B-CR-OG-738-770"]')).not.toContainText('bloquée');
 });

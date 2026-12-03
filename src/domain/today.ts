@@ -70,6 +70,7 @@ function refsSummary(refs: string[]): string {
 function sessionDetail(s: PlannedSession): string {
   const parts: string[] = [];
   if (s.refs) parts.push(`${s.count} question${s.count > 1 ? 's' : ''} · ${refsSummary(s.refs)}`);
+  else if (s.gen) parts.push(`${s.gen.count} questions générées · ${s.gen.types.map((t) => TYPES[t].label).join(' / ')}`);
   else if (s.count) parts.push(`${s.count} questions (choisies au démarrage)`);
   if (s.type) parts.push(TYPES[s.type].label);
   parts.push(TIMED[s.timed]);
@@ -141,7 +142,7 @@ export function buildToday(plan: PlanResult, ctx: PlanContext, due: DueReview[] 
       ((s.remind === 'until-done' && compareLocal(today, s.fixedDate) >= 0) ||
         (s.remind === 'before-deadline' && compareLocal(today, s.fixedDate) <= 0));
     if (isMilestone ? !reminder : s.fixedDate !== today) continue;
-    if (s.kind === 'filter') continue; // séance à date fixe : traitée avec les séances
+    if (s.kind === 'filter' || s.kind === 'generated') continue; // séance à date fixe : traitée avec les séances
     const why: string[] = [];
     if (s.remind === 'until-done') {
       why.push('Rappel affiché chaque jour jusqu’à ce que tu le coches.');
@@ -197,7 +198,8 @@ export function buildToday(plan: PlanResult, ctx: PlanContext, due: DueReview[] 
       `Phase : ${TIMED[s.timed]}.`,
     ];
     if (s.carried) why.push('Séance décalée depuis sa semaine d’origine (capacité dépassée ou rattrapage).');
-    if (s.protected) why.push(`${s.type ? TYPES[s.type].section === 'DI' ? 'Data Insights' : 'Critical Reasoning' : 'Élément'} : jamais coupé.`);
+    if (s.gen) why.push('Questions Data Insights générées par le code (TA, GI : absentes de tes livres) ; jamais coupées.');
+    else if (s.protected) why.push(`${s.type ? TYPES[s.type].section === 'DI' ? 'Data Insights' : 'Critical Reasoning' : 'Élément'} : jamais coupé.`);
     const note = itemNote(s);
     if (note) why.push(note);
     items.push({
@@ -208,7 +210,8 @@ export function buildToday(plan: PlanResult, ctx: PlanContext, due: DueReview[] 
       minutes: s.minutes,
       why,
       session: s,
-      manualDone: !s.refs,
+      // Séance générée : faite en la jouant (pas de case à cocher).
+      manualDone: !s.refs && !s.gen,
       done: plan.isDone(s),
     });
   }

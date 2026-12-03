@@ -111,13 +111,15 @@ describe('statut, carnet et règle 70/50 (décisions du 30/11)', () => {
 
 describe('correction', () => {
   it('compare à la réponse du livre joué (doublon : chaque livre garde sa réponse)', () => {
-    const q = pack.questions.find((x) => x.id === 'og:741')!;
+    const q = pack.questions.find((x) => x.id === 'og:667')!;
     const [og, vr] = q.refs;
     expect(grade(og!.key, { answer: og!.key, guessed: false, seconds: 1, attemptId: 'x' })).toBe(true);
     // Même si les lettres diffèrent d'un livre à l'autre, chacune est jugée avec la sienne.
     expect(grade('D', { answer: 'D', guessed: false, seconds: 1, attemptId: 'x' })).toBe(true);
     expect(grade('C', { answer: 'D', guessed: false, seconds: 1, attemptId: 'x' })).toBe(false);
-    expect(canonical(vr!.ref)).toBe('og:741');
+    expect(canonical(vr!.ref)).toBe('og:667');
+    // VRv 239 / OG 741 : deux questions distinctes (décision du 3/12).
+    expect(canonical('vr:239')).toBe('vr:239');
   });
 
   it('TPA : juste seulement si les deux colonnes sont justes (pas de point partiel)', () => {

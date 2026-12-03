@@ -15,18 +15,18 @@ test('import du pack : rapport, persistance, ré-import sans doublon', async ({ 
   await page.getByTestId('pack-input').setInputFiles(packFile(fakePack()));
   const report = page.getByTestId('pack-report');
   await expect(report).toContainText('Import réussi');
-  await expect(report).toContainText('Questions lues : 1 296');
-  await expect(report).toContainText('Importées : 1 296');
-  await expect(report).toContainText('doublons fusionnés : 2');
+  await expect(report).toContainText('Questions lues : 1 297');
+  await expect(report).toContainText('Importées : 1 297');
+  await expect(report).toContainText('doublons fusionnés : 1');
   await expect(report).toContainText('erratum : vr:286');
-  await expect(page.getByTestId('pack-status')).toContainText('1 296 questions');
-  await expect(page.getByTestId('pack-status')).toContainText('1 248 avec corrigé');
+  await expect(page.getByTestId('pack-status')).toContainText('1 297 questions');
+  await expect(page.getByTestId('pack-status')).toContainText('1 249 avec corrigé');
 
   // Persistance après rechargement.
   await page.reload();
-  await expect(page.getByTestId('pack-status')).toContainText('1 296 questions');
+  await expect(page.getByTestId('pack-status')).toContainText('1 297 questions');
 
-  // Ré-import : toujours 1 296 questions, aucun doublon.
+  // Ré-import : toujours 1 297 questions, aucun doublon.
   await page.getByTestId('pack-input').setInputFiles(packFile(fakePack(7)));
   await expect(page.getByTestId('pack-report')).toContainText('Import réussi');
   const count = await page.evaluate(
@@ -41,7 +41,7 @@ test('import du pack : rapport, persistance, ré-import sans doublon', async ({ 
         req.onerror = () => reject(req.error);
       }),
   );
-  expect(count).toBe(1296);
+  expect(count).toBe(1297);
 });
 
 test('pack tronqué ou fichier invalide : refusé sans rien modifier', async ({ page }) => {
@@ -56,8 +56,8 @@ test('pack tronqué ou fichier invalide : refusé sans rien modifier', async ({ 
   await expect(report).toContainText('Import refusé');
   await expect(report).toContainText('Questions lues : 1 000');
   await expect(report).toContainText('Importées : 0');
-  await expect(report).toContainText('1000 au lieu de 1296');
-  await expect(page.getByTestId('pack-status')).toContainText('1 296 questions'); // inchangé
+  await expect(report).toContainText('1000 au lieu de 1297');
+  await expect(page.getByTestId('pack-status')).toContainText('1 297 questions'); // inchangé
 
   await page.getByTestId('pack-input').setInputFiles(packFile('{pas du json', 'casse.json'));
   await expect(report).toContainText('ce n’est pas du JSON valide');

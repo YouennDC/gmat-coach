@@ -76,7 +76,8 @@ export interface Expectations {
 
 /** Totaux attendus pour le pack officiel (CLAUDE.md). */
 export const OFFICIAL: Expectations = {
-  counts: { rows: 1298, distinct: 1296, keyed: 1248, selfGraded: 48, duplicatesMerged: 2 },
+  // VRv 239 / OG 741 : deux entrées distinctes (décision du 3/12) → 1 297 distinctes, 1 249 corrigées.
+  counts: { rows: 1298, distinct: 1297, keyed: 1249, selfGraded: 48, duplicatesMerged: 1 },
   complete: true,
 };
 

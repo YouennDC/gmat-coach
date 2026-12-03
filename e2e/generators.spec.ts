@@ -1,0 +1,148 @@
+import { expect, test, type Page } from '@playwright/test';
+import { regenerate } from '../src/gen/index';
+import { taLabels } from '../src/gen/ta';
+import { fakePack } from '../tests/fixtures/fakeAtelier';
+
+const at = (iso: string) => new Date(iso);
+
+async function importPack(page: Page) {
+  await page.goto('./#/plus');
+  await page.getByTestId('pack-input').setInputFiles({ name: 'p.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(fakePack())) });
+  await expect(page.getByTestId('pack-report')).toContainText('Import réussi');
+}
+
+let lastId = '';
+
+/** Répond à la question générée affichée : juste, ou faux sur le 1er élément si `wrong`. */
+async function answerGenerated(page: Page, wrong = false) {
+  const view = page.locator('[data-gen-id]');
+  await expect(view).toBeVisible();
+  // Attendre que l'écran soit bien passé à la question suivante (sinon on lirait l'ancienne).
+  await expect.poll(async () => view.getAttribute('data-gen-id')).not.toBe(lastId);
+  const id = (await view.getAttribute('data-gen-id'))!;
+  lastId = id;
+  const q = regenerate(id);
+  if (q.kind === 'TA') {
+    const [yes, no] = taLabels(q.format);
+    const items = view.locator('.statements > li');
+    for (let i = 0; i < q.statements.length; i++) {
+      const ans = wrong && i === 0 ? !q.statements[i]!.answer : q.statements[i]!.answer;
+      await items.nth(i).getByRole('radio', { name: ans ? yes : no, exact: true }).tap();
+    }
+  } else {
+    for (let i = 0; i < q.blanks.length; i++) {
+      const b = q.blanks[i]!;
+      const k = wrong && i === 0 ? (b.answer + 1) % b.options.length : b.answer;
+      // Par valeur seulement : un libellé « 2 » ne doit pas être confondu avec la valeur « 2 ».
+      await view.getByTestId(`gi-select-${i}`).selectOption({ value: String(k) });
+    }
+  }
+  await page.locator('.answer-bar').getByRole('button', { name: 'Valider' }).tap();
+  return id;
+}
+
+test('séance générée (TA + GI) : correction immédiate, erreur au carnet marquée « générée »', async ({ page }) => {
+  await page.clock.setFixedTime(at('2026-12-02T18:00:00+01:00'));
+  await importPack(page);
+  await page.goto('./#/seance');
+  const card = page.getByTestId('generators');
+  await expect(card).toContainText('Table Analysis · niv. 1');
+  await card.getByRole('button', { name: '5 questions' }).tap();
+  await page.getByRole('button', { name: 'Correction immédiate' }).tap();
+  await card.getByTestId('start-generated').tap();
+  await expect(page.getByTestId('player')).toBeVisible();
+  await expect(page.getByTestId('timer')).toContainText('cible 2:15');
+  await expect(page.getByTestId('calc-toggle')).toBeVisible(); // Data Insights : calculatrice
+
+  for (let i = 0; i < 5; i++) {
+    await answerGenerated(page, i === 1);
+    const fb = page.getByTestId('gen-feedback').first();
+    await expect(fb).toBeVisible();
+    if (i === 1) await expect(page.getByTestId('gen-feedback').filter({ hasText: 'Incorrect' })).toHaveCount(1);
+    await page.getByRole('button', { name: i === 4 ? 'Voir le résultat' : 'Suivante' }).tap();
+  }
+  await expect(page.getByTestId('score')).toHaveText('4 / 5');
+  await expect(page.getByTestId('rule')).toBeHidden(); // pas de règle 70/50 officielle pour des questions générées
+  await expect(page.getByTestId('detail')).toContainText('générée');
+  await expect(page.getByTestId('to-log')).toContainText('Au carnet (1)');
+  await expect(page.getByTestId('to-log').getByText('générée', { exact: true })).toBeVisible();
+
+  // Statistiques séparées : le plan ne compte aucune question officielle comme faite.
+  await page.getByRole('button', { name: 'Retour' }).tap();
+  await page.getByRole('link', { name: 'Plan' }).tap();
+  await page.locator('details[data-week="S1"] summary').tap();
+  await expect(page.locator('[data-item="S1-CR-OG-620-634"]')).toContainText('0/15 faites');
+});
+
+test('vendredi 18 déc. (S4) : séance générée du plan, démarrée depuis Aujourd’hui puis cochée dans le Plan', async ({ page }) => {
+  await page.clock.setFixedTime(at('2026-12-18T08:00:00+01:00'));
+  await importPack(page);
+  await page.goto('./#/aujourdhui');
+  const row = page.locator('[data-kind="session"]').filter({ hasText: '10 questions Data Insights générées' });
+  await expect(row).toContainText('10 questions générées · Table Analysis / Graphics Interpretation');
+  await expect(row.getByRole('button', { name: 'Marquer fait' })).toHaveCount(0);
+  await row.getByRole('button', { name: 'Démarrer' }).tap();
+  for (let i = 0; i < 10; i++) await answerGenerated(page);
+  await expect(page.getByTestId('score')).toHaveText('10 / 10');
+  await page.getByRole('button', { name: 'Retour' }).tap();
+  await page.getByRole('link', { name: 'Plan' }).tap();
+  await expect(page.locator('[data-item="S4-GEN-DI"]')).toHaveAttribute('data-state', 'faite');
+});
+
+test('niveau automatique : 2 séances ≥ 70 % → niveau 2, avec « Annuler »', async ({ page }) => {
+  await page.clock.setFixedTime(at('2026-12-02T18:00:00+01:00'));
+  await importPack(page);
+  for (let s = 0; s < 2; s++) {
+    await page.goto('./#/seance');
+    const card = page.getByTestId('generators');
+    await card.getByRole('button', { name: /Graphics Interpretation/ }).tap(); // TA seulement
+    await card.getByRole('button', { name: '5 questions' }).tap();
+    await page.getByRole('button', { name: 'Correction en fin de séance' }).tap();
+    await card.getByTestId('start-generated').tap();
+    for (let i = 0; i < 5; i++) await answerGenerated(page);
+    await expect(page.getByTestId('score')).toHaveText('5 / 5');
+    if (s === 0) {
+      await expect(page.getByTestId('gen-adjust')).toHaveCount(0); // une seule séance : pas encore
+      await page.getByRole('button', { name: 'Retour' }).tap();
+    }
+  }
+  const adj = page.getByTestId('gen-adjust');
+  await expect(adj).toContainText('Table Analysis généré : 100 %, 100 % sur 2 séances → niveau 2.');
+  await page.getByRole('button', { name: 'Retour' }).tap();
+  await expect(page.getByTestId('generators')).toContainText('Table Analysis · niv. 2');
+  // Annuler depuis le résultat d'une nouvelle séance n'est pas possible ; on rejoue l'annulation sur la carte.
+  await page.goto('./#/seance');
+  await page.getByTestId('generators').getByRole('button', { name: /Graphics Interpretation/ }).tap();
+  await page.getByTestId('generators').getByRole('button', { name: '5 questions' }).tap();
+  await page.getByTestId('generators').getByTestId('start-generated').tap();
+  for (let i = 0; i < 5; i++) await answerGenerated(page, true);
+  // 0 % au niveau 2 → retour au niveau 1, puis « Annuler » garde le niveau 2.
+  await expect(page.getByTestId('gen-adjust')).toContainText('sous 50 % → niveau 1');
+  await page.getByTestId('gen-adjust').getByRole('button', { name: 'Annuler (rester au niveau 2)' }).tap();
+  await expect(page.getByTestId('gen-adjust')).toContainText('Annulé : niveau 2 conservé.');
+  await page.getByRole('button', { name: 'Retour' }).tap();
+  await expect(page.getByTestId('generators')).toContainText('Table Analysis · niv. 2');
+});
+
+test('TA : tableau triable au toucher ; lecteur utilisable à 320 px', async ({ page }) => {
+  await page.clock.setFixedTime(at('2026-12-02T18:00:00+01:00'));
+  await page.setViewportSize({ width: 320, height: 760 });
+  await importPack(page);
+  await page.goto('./#/seance');
+  const card = page.getByTestId('generators');
+  await card.getByRole('button', { name: /Graphics Interpretation/ }).tap();
+  await card.getByRole('button', { name: '5 questions' }).tap();
+  await card.getByTestId('start-generated').tap();
+  const table = page.getByTestId('ta-table');
+  await expect(table).toBeVisible();
+  const firstHead = table.locator('thead th').nth(1);
+  await firstHead.getByRole('button').tap();
+  await expect(firstHead).toHaveAttribute('aria-sort', 'descending');
+  const vals = await table.locator('tbody tr td:nth-child(2)').allInnerTexts();
+  const nums = vals.map((v) => Number(v.replace(/,/g, '')));
+  expect(nums).toEqual([...nums].sort((a, b) => b - a));
+  await firstHead.getByRole('button').tap();
+  await expect(firstHead).toHaveAttribute('aria-sort', 'ascending');
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(0); // le tableau défile dans son cadre, pas la page
+});
