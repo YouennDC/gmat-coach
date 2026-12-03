@@ -19,7 +19,20 @@ import {
   saveSettings,
   type StoredQuestion,
 } from '../db/db';
-import { GEN_LABEL, GEN_TYPES, gradeGenerated, isComplete, isGenRef, regenerate, type GenResponse, type GenType, type GeneratedQuestion } from '../gen/index';
+import {
+  GEN_LABEL,
+  GEN_TYPES,
+  generatedSplit,
+  gradeGenerated,
+  isComplete,
+  isGenRef,
+  partsOf,
+  partsRight,
+  regenerate,
+  type GenResponse,
+  type GenType,
+  type GeneratedQuestion,
+} from '../gen/index';
 import { GenView } from './GenView';
 import { markItemDone } from '../domain/schedule';
 import { BOOKS, DIFFS, TYPES, refLabel, type AnswerKey, type BookId, type Diff, type QType } from '../domain/books';
@@ -136,7 +149,8 @@ export function SessionPage() {
 
 /** Générateurs (V2.1a) : TA et GI en anglais, niveau courant ajusté par la règle 70/50 ou niveau imposé. */
 function GeneratorsCard({ settings, mode, onStarted }: { settings: Settings; mode: CorrectionMode; onStarted: () => void }) {
-  const [types, setTypes] = useState<GenType[]>(['TA', 'GI']);
+  // TA, GI et MSR cochés par défaut (décision du 3/12).
+  const [types, setTypes] = useState<GenType[]>(['TA', 'GI', 'MSR']);
   const [level, setLevel] = useState<number | null>(null);
   const [count, setCount] = useState(10);
   const toggle = (t: GenType) => setTypes((x) => (x.includes(t) ? x.filter((y) => y !== t) : [...x, t]));
@@ -179,7 +193,11 @@ function GeneratorsCard({ settings, mode, onStarted }: { settings: Settings; mod
           if (await startGeneratedSession({ types, count, level: level ?? undefined, mode })) onStarted();
         }}
       >
-        Générer {count} questions
+        {(() => {
+          // MSR : ensembles de 3 questions, le total peut différer du nombre choisi.
+          const s = generatedSplit(types, count);
+          return `Générer ${s.total} questions${s.sets ? ` (dont ${s.sets} ensemble${s.sets > 1 ? 's' : ''} MSR de 3)` : ''}`;
+        })()}
       </button>
     </section>
   );
@@ -797,9 +815,9 @@ function genScore(a: Attempt): string {
     const q = regenerate(a.ref);
     const r = a.response;
     if (!r) return '—';
-    const ok = q.kind === 'TA' ? q.statements.filter((s, i) => r.answers[i] === s.answer).length : q.blanks.filter((b, i) => r.answers[i] === b.answer).length;
-    const n = q.kind === 'TA' ? q.statements.length : q.blanks.length;
-    return `${ok}/${n} juste${ok > 1 ? 's' : ''}`;
+    const ok = partsRight(q, r);
+    const n = partsOf(q);
+    return n === 1 ? (ok ? 'juste' : 'fausse') : `${ok}/${n} juste${ok > 1 ? 's' : ''}`;
   } catch {
     return '—';
   }

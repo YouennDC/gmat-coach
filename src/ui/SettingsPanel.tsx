@@ -97,6 +97,7 @@ export function SettingsPanel() {
           num(TYPES[k].label, s.targetSec[k], (v) => ({ ...s, targetSec: { ...s.targetSec, [k]: v } }), { min: 30, max: 600, int: true, unit: 's', testid: `target-${k}` }),
         )}
         {num('Lecture RC (1re question)', s.rcReadBonusSec, (v) => ({ ...s, rcReadBonusSec: v }), { min: 0, max: 600, int: true, unit: 's' })}
+        {num('Lecture MSR (1re question d’un ensemble)', s.msrReadBonusSec, (v) => ({ ...s, msrReadBonusSec: v }), { min: 0, max: 600, int: true, unit: 's' })}
         {num('Ligne au carnet au-delà de', s.slowLogSec, (v) => ({ ...s, slowLogSec: v }), { min: 30, max: 900, int: true, unit: 's' })}
       </div>
 

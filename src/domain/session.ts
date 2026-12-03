@@ -144,15 +144,22 @@ export interface GenAdjust {
 // Chrono, correction, statut
 // ---------------------------------------------------------------------------
 
-/** Cible d'une question : cible du type, + lecture à la 1re question d'un passage RC dans la séance. */
+/**
+ * Cible d'une question : cible du type, + lecture à la 1re question d'un passage RC, et à la 1re question
+ * d'un ensemble MSR (même ensemble = même identifiant sans son rang « :k »).
+ */
 export function targetFor(refs: string[], index: number, settings: Settings, passageOf: Map<string, string>): number {
   const ref = refs[index]!;
   const type = typeOf(ref);
-  let t = settings.targetSec[type];
+  let t = settings.targetSec[type] ?? settings.targetSec.TA;
   if (type === 'RC') {
     const p = passageOf.get(ref);
     const prev = index > 0 ? passageOf.get(refs[index - 1]!) : undefined;
     if (!p || p !== prev) t += settings.rcReadBonusSec;
+  }
+  if (type === 'MSR') {
+    const set = (r: string) => r.slice(0, r.lastIndexOf(':'));
+    if (index === 0 || set(refs[index - 1]!) !== set(ref)) t += settings.msrReadBonusSec;
   }
   return t;
 }
@@ -222,6 +229,7 @@ export const COURSE: Record<QType, string> = {
   CR: 'OG ch.7 (Verbal Review)',
   TA: 'OG ch.5 (Data Insights Review)',
   GI: 'OG ch.5 (Data Insights Review)',
+  MSR: 'OG ch.5 (Data Insights Review)',
 };
 
 // ---------------------------------------------------------------------------

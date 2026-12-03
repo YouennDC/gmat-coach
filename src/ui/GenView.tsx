@@ -1,6 +1,7 @@
 import { useState } from 'preact/hooks';
-import { NAMED_ERRORS, type GIQuestion, type GenResponse, type TAQuestion } from '../gen/types';
+import { NAMED_ERRORS, type GIQuestion, type GenResponse, type GeneratedQuestion, type MSRQuestion, type MSRTab, type TAQuestion } from '../gen/types';
 import { fmt, taLabels } from '../gen/ta';
+import { msrLabels } from '../gen/msr';
 import { ChartSvg } from './ChartSvg';
 
 /** Mise à jour fonctionnelle : part toujours du dernier état (deux touches rapides ne s'écrasent pas). */
@@ -10,8 +11,154 @@ type Update = (fn: (prev: GenResponse | null) => GenResponse) => void;
  * Affichage d'une question générée (anglais). `response` est contrôlée par le lecteur ;
  * `feedback` affiche la correction (après validation, ou en fin de séance).
  */
-export function GenView(props: { q: TAQuestion | GIQuestion; response: GenResponse | null; onChange: Update; feedback: boolean }) {
-  return props.q.kind === 'TA' ? <TAView {...props} q={props.q} /> : <GIView {...props} q={props.q} />;
+export function GenView(props: { q: GeneratedQuestion; response: GenResponse | null; onChange: Update; feedback: boolean }) {
+  const q = props.q;
+  if (q.kind === 'TA') return <TAView {...props} q={q} />;
+  if (q.kind === 'GI') return <GIView {...props} q={q} />;
+  return <MSRView {...props} q={q} />;
+}
+
+// ---------------------------------------------------------------------------
+// Multi-Source Reasoning : onglets (un seul visible à la fois) + question
+// ---------------------------------------------------------------------------
+
+function MSRTabBody({ tab }: { tab: MSRTab }) {
+  return (
+    <div class="msr-tab-body">
+      {tab.meta && (
+        <p class="msr-meta small">
+          {tab.meta.map((m) => (
+            <span key={m}>
+              {m}
+              <br />
+            </span>
+          ))}
+        </p>
+      )}
+      {tab.table && (
+        <div class="table-wrap ta-wrap">
+          <table class="ta" data-testid="msr-table">
+            <thead>
+              <tr>
+                <th scope="col">{tab.table.rowHeader}</th>
+                {tab.table.columns.map((c) => (
+                  <th key={c.label} scope="col" class="msr-th">
+                    {c.label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {tab.table.rows.map((row, i) => (
+                <tr key={tab.table!.rowLabels[i]}>
+                  <th scope="row">{tab.table!.rowLabels[i]}</th>
+                  {row.map((v, k) => (
+                    <td key={k}>
+                      {tab.table!.columns[k]!.prefix ?? ''}
+                      {fmt(v, tab.table!.columns[k]!.decimals)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {tab.paragraphs.map((p) => (
+        <p key={p}>{p}</p>
+      ))}
+    </div>
+  );
+}
+
+function MSRView({ q, response, onChange, feedback }: { q: MSRQuestion; response: GenResponse | null; onChange: Update; feedback: boolean }) {
+  const [active, setActive] = useState(0);
+  const it = q.item;
+  const answers = response?.kind === 'MSR' ? response.answers : it.format === 'mc' ? [null] : it.statements.map(() => null);
+  const set = (i: number, v: number | boolean) =>
+    onChange((prev) => {
+      const next = prev?.kind === 'MSR' ? [...prev.answers] : it.format === 'mc' ? [null] : it.statements.map(() => null as boolean | null);
+      next[i] = v;
+      return { kind: 'MSR', answers: next };
+    });
+  const tab = q.tabs[active] ?? q.tabs[0]!;
+  return (
+    <div class="gen msr" data-testid="gen-msr" data-gen-id={q.id}>
+      <section class="msr-sources" aria-label="Sources">
+        <div class="msr-tabs" role="tablist" aria-label="Tabs">
+          {q.tabs.map((t, i) => (
+            <button
+              key={t.id}
+              role="tab"
+              id={`msr-tab-${t.id}`}
+              aria-selected={i === active}
+              aria-controls="msr-panel"
+              class={`msr-tab ${i === active ? 'on' : ''}`}
+              onClick={() => setActive(i)}
+            >
+              {t.title}
+            </button>
+          ))}
+        </div>
+        <div id="msr-panel" role="tabpanel" aria-labelledby={`msr-tab-${tab.id}`} data-testid="msr-panel">
+          <MSRTabBody tab={tab} />
+        </div>
+      </section>
+      <section class="msr-question">
+        <p class="small muted">
+          Question {q.index + 1} of 3 · {q.context}
+        </p>
+        <p data-testid="msr-prompt">{it.prompt}</p>
+        {it.format === 'mc' ? (
+          <div class="msr-options" role="radiogroup" aria-label="Answer choices">
+            {it.options.map((o, k) => {
+              const chosen = answers[0] === k;
+              const state = feedback ? (k === it.answer ? 'st-ok' : chosen ? 'st-ko' : '') : '';
+              return (
+                <button key={o} role="radio" aria-checked={chosen} disabled={feedback} class={`ans msr-opt ${chosen ? 'on' : ''} ${state}`} onClick={() => set(0, k)}>
+                  <strong>{'ABCDE'[k]}</strong> {o}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <ol class="statements">
+            {it.statements.map((s, i) => {
+              const [yes, no] = msrLabels(it.format);
+              const a = answers[i];
+              const ok = a === s.answer;
+              return (
+                <li key={i} class={feedback ? (ok ? 'st-ok' : 'st-ko') : ''}>
+                  <p>{s.text}</p>
+                  <div class="yn" role="radiogroup" aria-label={`Statement ${i + 1}`}>
+                    {[true, false].map((v) => (
+                      <button key={String(v)} class={`ans small-ans ${a === v ? 'on' : ''}`} role="radio" aria-checked={a === v} disabled={feedback} onClick={() => set(i, v)}>
+                        {v ? yes : no}
+                      </button>
+                    ))}
+                  </div>
+                  {feedback && (
+                    <p class="small" data-testid="gen-feedback">
+                      <strong>{ok ? 'Correct' : `Incorrect — answer: ${s.answer ? yes : no}`}</strong>. {s.explanation}
+                      {!ok && <span class="muted"> Common trap: {NAMED_ERRORS[s.trap]}</span>}
+                    </p>
+                  )}
+                </li>
+              );
+            })}
+          </ol>
+        )}
+        {feedback && it.format === 'mc' && (
+          <p class="small" data-testid="gen-feedback">
+            <strong>{answers[0] === it.answer ? 'Correct' : `Incorrect — answer: ${'ABCDE'[it.answer]}. ${it.options[it.answer]}`}</strong>. {it.explanation}
+            {answers[0] !== it.answer && typeof answers[0] === 'number' && it.errors[answers[0]] && (
+              <span class="muted"> Your choice: {NAMED_ERRORS[it.errors[answers[0]]!]}</span>
+            )}
+          </p>
+        )}
+      </section>
+    </div>
+  );
 }
 
 function TAView({ q, response, onChange, feedback }: { q: TAQuestion; response: GenResponse | null; onChange: Update; feedback: boolean }) {

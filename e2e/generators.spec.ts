@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { regenerate } from '../src/gen/index';
 import { taLabels } from '../src/gen/ta';
+import { msrLabels } from '../src/gen/msr';
 import { fakePack } from '../tests/fixtures/fakeAtelier';
 
 const at = (iso: string) => new Date(iso);
@@ -29,6 +30,19 @@ async function answerGenerated(page: Page, wrong = false) {
       const ans = wrong && i === 0 ? !q.statements[i]!.answer : q.statements[i]!.answer;
       await items.nth(i).getByRole('radio', { name: ans ? yes : no, exact: true }).tap();
     }
+  } else if (q.kind === 'MSR') {
+    const it = q.item;
+    if (it.format === 'mc') {
+      const k = wrong ? (it.answer + 1) % 5 : it.answer;
+      await view.locator('.msr-options').getByRole('radio').nth(k).tap();
+    } else {
+      const [yes, no] = msrLabels(it.format);
+      const items = view.locator('.statements > li');
+      for (let i = 0; i < it.statements.length; i++) {
+        const ans = wrong && i === 0 ? !it.statements[i]!.answer : it.statements[i]!.answer;
+        await items.nth(i).getByRole('radio', { name: ans ? yes : no, exact: true }).tap();
+      }
+    }
   } else {
     for (let i = 0; i < q.blanks.length; i++) {
       const b = q.blanks[i]!;
@@ -41,13 +55,16 @@ async function answerGenerated(page: Page, wrong = false) {
   return id;
 }
 
-test('séance générée (TA + GI) : correction immédiate, erreur au carnet marquée « générée »', async ({ page }) => {
+test('séance générée (TA + GI + MSR cochés par défaut) : correction immédiate, erreur au carnet marquée « générée »', async ({ page }) => {
   await page.clock.setFixedTime(at('2026-12-02T18:00:00+01:00'));
   await importPack(page);
   await page.goto('./#/seance');
   const card = page.getByTestId('generators');
   await expect(card).toContainText('Table Analysis · niv. 1');
+  for (const t of [/Table Analysis/, /Graphics Interpretation/, /Multi-Source Reasoning/])
+    await expect(card.getByRole('button', { name: t })).toHaveAttribute('aria-pressed', 'true');
   await card.getByRole('button', { name: '5 questions' }).tap();
+  await expect(card.getByTestId('start-generated')).toHaveText('Générer 5 questions (dont 1 ensemble MSR de 3)');
   await page.getByRole('button', { name: 'Correction immédiate' }).tap();
   await card.getByTestId('start-generated').tap();
   await expect(page.getByTestId('player')).toBeVisible();
@@ -79,11 +96,16 @@ test('vendredi 18 déc. (S4) : séance générée du plan, démarrée depuis Auj
   await importPack(page);
   await page.goto('./#/aujourdhui');
   const row = page.locator('[data-kind="session"]').filter({ hasText: '10 questions Data Insights générées' });
-  await expect(row).toContainText('10 questions générées · Table Analysis / Graphics Interpretation');
+  await expect(row).toContainText('10 questions générées · Table Analysis / Graphics Interpretation / Multi-Source Reasoning');
   await expect(row.getByRole('button', { name: 'Marquer fait' })).toHaveCount(0);
   await row.getByRole('button', { name: 'Démarrer' }).tap();
-  for (let i = 0; i < 10; i++) await answerGenerated(page);
+  const ids: string[] = [];
+  for (let i = 0; i < 10; i++) ids.push(await answerGenerated(page));
   await expect(page.getByTestId('score')).toHaveText('10 / 10');
+  // 1 ensemble MSR (3 questions consécutives) + 7 TA/GI.
+  const msr = ids.filter((x) => x.startsWith('gen:msr:'));
+  expect(msr).toHaveLength(3);
+  expect(ids.slice(ids.indexOf(msr[0]!), ids.indexOf(msr[0]!) + 3)).toEqual(msr);
   await page.getByRole('button', { name: 'Retour' }).tap();
   await page.getByRole('link', { name: 'Plan' }).tap();
   await expect(page.locator('[data-item="S4-GEN-DI"]')).toHaveAttribute('data-state', 'faite');
@@ -96,6 +118,7 @@ test('niveau automatique : 2 séances ≥ 70 % → niveau 2, avec « Annuler »'
     await page.goto('./#/seance');
     const card = page.getByTestId('generators');
     await card.getByRole('button', { name: /Graphics Interpretation/ }).tap(); // TA seulement
+    await card.getByRole('button', { name: /Multi-Source Reasoning/ }).tap();
     await card.getByRole('button', { name: '5 questions' }).tap();
     await page.getByRole('button', { name: 'Correction en fin de séance' }).tap();
     await card.getByTestId('start-generated').tap();
@@ -113,6 +136,7 @@ test('niveau automatique : 2 séances ≥ 70 % → niveau 2, avec « Annuler »'
   // Annuler depuis le résultat d'une nouvelle séance n'est pas possible ; on rejoue l'annulation sur la carte.
   await page.goto('./#/seance');
   await page.getByTestId('generators').getByRole('button', { name: /Graphics Interpretation/ }).tap();
+  await page.getByTestId('generators').getByRole('button', { name: /Multi-Source Reasoning/ }).tap();
   await page.getByTestId('generators').getByRole('button', { name: '5 questions' }).tap();
   await page.getByTestId('generators').getByTestId('start-generated').tap();
   for (let i = 0; i < 5; i++) await answerGenerated(page, true);
@@ -124,6 +148,76 @@ test('niveau automatique : 2 séances ≥ 70 % → niveau 2, avec « Annuler »'
   await expect(page.getByTestId('generators')).toContainText('Table Analysis · niv. 2');
 });
 
+/** Séance MSR seule (1 ensemble = 3 questions), correction immédiate. */
+async function startMsrSet(page: Page) {
+  await page.goto('./#/seance');
+  const card = page.getByTestId('generators');
+  await card.getByRole('button', { name: /Table Analysis/ }).tap(); // décoche TA
+  await card.getByRole('button', { name: /Graphics Interpretation/ }).tap(); // décoche GI (MSR cochée par défaut)
+  await expect(card.getByRole('button', { name: /Multi-Source Reasoning/ })).toHaveAttribute('aria-pressed', 'true');
+  await card.getByRole('button', { name: '5 questions' }).tap();
+  await page.getByRole('button', { name: 'Correction immédiate' }).tap();
+  await expect(card.getByTestId('start-generated')).toHaveText('Générer 6 questions (dont 2 ensembles MSR de 3)');
+  await card.getByTestId('start-generated').tap();
+}
+
+test('MSR : onglets, +60 s à la 1re question de l’ensemble, erreur au carnet', async ({ page }) => {
+  await page.clock.setFixedTime(at('2026-12-03T18:00:00+01:00'));
+  await importPack(page);
+  await startMsrSet(page);
+  const view = page.getByTestId('gen-msr');
+  await expect(view).toBeVisible();
+  await expect(page.getByTestId('timer')).toContainText('cible 3:15'); // 2:15 + 1:00 de lecture
+  // Onglets : un seul visible à la fois ; Table d'abord, puis Email.
+  const tabs = view.getByRole('tab');
+  expect(await tabs.count()).toBeGreaterThanOrEqual(2);
+  await expect(tabs.first()).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('msr-table')).toBeVisible();
+  await tabs.nth(1).tap();
+  await expect(tabs.nth(1)).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('msr-panel')).toContainText('From:');
+  await expect(page.getByTestId('msr-table')).toHaveCount(0);
+  // Q1 juste, Q2 fausse, Q3 juste.
+  for (let i = 0; i < 3; i++) {
+    await answerGenerated(page, i === 1);
+    await expect(page.getByTestId('gen-feedback').first()).toBeVisible();
+    if (i === 0) {
+      await page.getByRole('button', { name: 'Suivante' }).tap();
+      await expect(page.getByTestId('timer')).toContainText('cible 2:15'); // même ensemble : pas de 2e lecture
+    } else await page.getByRole('button', { name: 'Suivante' }).tap();
+  }
+  await expect(page.getByTestId('timer')).toContainText('cible 3:15'); // nouvel ensemble
+  for (let i = 0; i < 3; i++) {
+    await answerGenerated(page);
+    await page.getByRole('button', { name: i === 2 ? 'Voir le résultat' : 'Suivante' }).tap();
+  }
+  await expect(page.getByTestId('score')).toHaveText('5 / 6');
+  await expect(page.getByTestId('detail')).toContainText('q2/3');
+  await expect(page.getByTestId('to-log')).toContainText('Au carnet (1)');
+  await expect(page.getByTestId('to-log').getByText('générée', { exact: true })).toBeVisible();
+});
+
+test('MSR : téléphone à 320 px sans défilement horizontal ; iPad paysage en deux colonnes', async ({ page }, info) => {
+  await page.clock.setFixedTime(at('2026-12-03T18:00:00+01:00'));
+  if (info.project.name !== 'ipad-landscape') await page.setViewportSize({ width: 320, height: 760 });
+  await importPack(page);
+  await startMsrSet(page);
+  const sources = page.locator('.msr-sources');
+  const question = page.locator('.msr-question');
+  await expect(sources).toBeVisible();
+  const a = (await sources.boundingBox())!;
+  const b = (await question.boundingBox())!;
+  if (info.project.name === 'ipad-landscape') {
+    expect(b.x).toBeGreaterThan(a.x + a.width - 1); // question à droite des onglets
+  } else {
+    expect(b.y).toBeGreaterThanOrEqual(a.y + a.height - 1); // question sous les onglets
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(0);
+  }
+  // Cibles tactiles ≥ 44 px pour les onglets.
+  for (const box of await page.getByRole('tab').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height))) expect(box).toBeGreaterThanOrEqual(44);
+});
+
 test('TA : tableau triable au toucher ; lecteur utilisable à 320 px', async ({ page }) => {
   await page.clock.setFixedTime(at('2026-12-02T18:00:00+01:00'));
   await page.setViewportSize({ width: 320, height: 760 });
@@ -131,6 +225,7 @@ test('TA : tableau triable au toucher ; lecteur utilisable à 320 px', async ({ 
   await page.goto('./#/seance');
   const card = page.getByTestId('generators');
   await card.getByRole('button', { name: /Graphics Interpretation/ }).tap();
+  await card.getByRole('button', { name: /Multi-Source Reasoning/ }).tap();
   await card.getByRole('button', { name: '5 questions' }).tap();
   await card.getByTestId('start-generated').tap();
   const table = page.getByTestId('ta-table');

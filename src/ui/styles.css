@@ -1138,6 +1138,113 @@ h2.inline {
   font-size: 0.9rem;
 }
 
+/* ---------- V2.1b : Multi-Source Reasoning ---------- */
+.msr {
+  gap: 16px;
+}
+
+/* Les tableaux et les onglets défilent dans leur cadre : la page ne déborde jamais. */
+.msr > *,
+.msr-tab-body {
+  min-width: 0;
+}
+
+.msr-tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+}
+
+.msr-tab {
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-bottom: none;
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: var(--bg);
+  color: var(--muted);
+  font: inherit;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.msr-tab.on {
+  background: var(--surface);
+  color: var(--text);
+  border-color: var(--accent);
+  box-shadow: inset 0 3px 0 var(--accent);
+}
+
+.msr-tab-body {
+  padding: 12px 0 0;
+}
+
+.msr-tab-body p {
+  margin: 0 0 10px;
+  line-height: 1.5;
+}
+
+.msr-meta {
+  color: var(--muted);
+}
+
+.ta .msr-th {
+  padding: 6px 8px;
+  white-space: normal;
+  min-width: 6em;
+  font-weight: 700;
+}
+
+.msr-options {
+  display: grid;
+  gap: 8px;
+}
+
+.ans.msr-opt {
+  min-height: 48px;
+  padding: 8px 12px;
+  font-size: 1rem;
+  font-weight: 500;
+  text-align: left;
+}
+
+.ans.msr-opt strong {
+  display: inline-block;
+  width: 1.5em;
+}
+
+.ans.msr-opt.st-ok {
+  border: 2px solid var(--ok);
+}
+
+.ans.msr-opt.st-ko {
+  border: 2px solid var(--ko);
+}
+
+/* iPad paysage : la question MSR occupe toute la largeur, onglets à gauche et question à droite. */
+@media (min-width: 900px) {
+  .player:has(.msr) {
+    grid-template-areas:
+      'top top'
+      'prog prog'
+      'body body'
+      'bar bar';
+  }
+  .player:has(.msr) .answer-bar {
+    position: static;
+  }
+  .msr {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    align-items: start;
+  }
+  .msr-question {
+    position: sticky;
+    top: 96px;
+  }
+}
+
 .legend i {
   display: inline-block;
   width: 12px;

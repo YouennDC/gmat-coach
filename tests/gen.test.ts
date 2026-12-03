@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { closestFloor, generateGI, solveGI, uniqueAnswer, validateGI } from '../src/gen/gi';
-import { gradeGenerated, isGenRef, parseGenRef, regenerate } from '../src/gen/index';
+import { composeGenerated, generatedSplit, genLabel, gradeGenerated, isComplete, isGenRef, parseGenRef, partsOf, partsRight, regenerate } from '../src/gen/index';
+import { checkItem, generateMSRSet, msrQuestion, type MSRSet } from '../src/gen/msr';
+import { checkMSRSet } from '../src/gen/msr-check';
+import { refLabel } from '../src/domain/books';
+import { targetFor } from '../src/domain/session';
 import { rng } from '../src/gen/rng';
 import { generateTA, requiredMargin, solveTA, validateTA } from '../src/gen/ta';
 import { NAMED_ERRORS, type Chart, type GIQuestion, type TAQuestion } from '../src/gen/types';
@@ -285,5 +289,266 @@ describe('correction et identifiants', () => {
     expect(parseGenRef(q.id)).toMatchObject({ model: 'ta', type: 'TA', version: 1, level: 4 });
     expect(parseGenRef('og:620')).toBeNull();
     expect(() => regenerate('gen:ta:99:1:1')).toThrow(/version antérieure/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Multi-Source Reasoning (V2.1b)
+// ---------------------------------------------------------------------------
+
+const MSR_PER_LEVEL = 10_000; // 10 000 ensembles par niveau (plan 2.1b validé le 3/12)
+const tabText = (s: MSRSet) => s.tabs.map((t) => [...(t.meta ?? []), ...t.paragraphs].join('\n')).join('\n');
+
+describe('Multi-Source Reasoning — 10 000 ensembles par niveau', () => {
+  for (const L of [1, 2, 3, 4, 5]) {
+    it(`niveau ${L} : ensembles valides, texte ↔ données, rejouables, sans doublons`, () => {
+      const seen = new Set<string>();
+      const kinds = new Map<string, number>();
+      const fam = new Map<string, number>();
+      let fails = 0;
+      let truths = 0;
+      let statements = 0;
+      let corrections = 0;
+      let dup = 0;
+      const t0 = performance.now();
+      for (let i = 0; i < MSR_PER_LEVEL; i++) {
+        const g = generateMSRSet(L, seedOf(L, i));
+        if (!g) {
+          fails++;
+          continue;
+        }
+        const s = g.set;
+        fam.set(s.family, (fam.get(s.family) ?? 0) + 1);
+        if (s.hasCorrection) corrections++;
+        // Onglets : 2 aux niveaux 1–2, 3 ensuite (hypothèse signalée : 2–3 onglets).
+        expect(s.tabs.map((t) => t.id)).toEqual(L <= 2 ? ['table', 'email'] : ['table', 'email', 'policy']);
+        // 3 questions, chacune valide ; au moins 2 exigent un 2e onglet.
+        expect(s.items).toHaveLength(3);
+        for (const it of s.items) {
+          expect(checkItem(it)).toBeNull();
+          kinds.set(it.kind, (kinds.get(it.kind) ?? 0) + 1);
+          for (const e of it.errors) if (e) expect(NAMED_ERRORS[e]).toBeTruthy();
+          for (const st of it.statements) {
+            expect(NAMED_ERRORS[st.trap]).toBeTruthy();
+            statements++;
+            if (st.answer) truths++;
+          }
+        }
+        expect(s.items.filter((it) => it.sources.length >= 2).length).toBeGreaterThanOrEqual(2);
+        if (L >= 4) expect(s.items.some((it) => it.format === 'determined')).toBe(true);
+        else expect(s.items.some((it) => it.format === 'determined')).toBe(false);
+        // Aller-retour texte ↔ données : chaque nombre utilisé par le calcul figure dans le texte.
+        const text = tabText(s);
+        for (const f of s.facts) expect(text, `${f} absent du texte`).toContain(f);
+        // Rejouable à l'identique (échantillon) : mêmes onglets, même question.
+        if (i % 25 === 0) {
+          const k = i % 3;
+          const again = regenerate(msrQuestion(s, k).id);
+          expect(again).toEqual(msrQuestion(s, k));
+        }
+        const sig = JSON.stringify(s.tabs[0]!.table!.rows) + s.items.map((it) => it.prompt).join('|');
+        if (seen.has(sig)) dup++;
+        seen.add(sig);
+      }
+      const ms = (performance.now() - t0) / MSR_PER_LEVEL;
+      expect(fails).toBe(0);
+      expect(dup / MSR_PER_LEVEL).toBeLessThan(0.005);
+      expect(fam.get('offers')! / MSR_PER_LEVEL).toBeGreaterThan(0.3);
+      expect(fam.get('screen')! / MSR_PER_LEVEL).toBeGreaterThan(0.3);
+      expect(truths / statements).toBeGreaterThan(0.35);
+      expect(truths / statements).toBeLessThan(0.65);
+      if (L === 5) expect(corrections).toBe(MSR_PER_LEVEL); // correction par courriel toujours au niveau 5
+      if (L === 4) expect(corrections / MSR_PER_LEVEL).toBeGreaterThan(0.75);
+      if (L <= 3) expect(corrections).toBe(0);
+      const expected = L <= 1 ? ['count', 'cost', 'comply', 'eligible', 'selected'] : L <= 3 ? ['best', 'cost', 'comply', 'count', 'eligible', 'selected', 'total'] : ['determined', 'best', 'cost', 'approval', 'comply', 'eligible', 'selected', 'total', 'count'];
+      for (const k of expected) expect(kinds.get(k) ?? 0, `famille ${k}`).toBeGreaterThan(0);
+      expect(ms).toBeLessThan(5);
+    }, 120_000);
+  }
+});
+
+describe('Multi-Source Reasoning — résolveur indépendant (relit le texte affiché)', () => {
+  const clone = (s: MSRSet): MSRSet => JSON.parse(JSON.stringify(s));
+  const examples: string[] = [];
+
+  for (const L of [1, 2, 3, 4, 5]) {
+    it(`niveau ${L} : 10 000 ensembles bruts (sans filtre) — taux de désaccord mesuré`, () => {
+      let bad = 0;
+      for (let i = 0; i < MSR_PER_LEVEL; i++) {
+        const g = generateMSRSet(L, seedOf(L, i), 40, { independent: false })!;
+        const c = checkMSRSet(g.set.tabs, g.set.items);
+        if (!c.ok) {
+          bad++;
+          if (examples.length < 10) examples.push(`niveau ${L} : ${c.issues.join(' / ')}`);
+        }
+      }
+      console.log(`MSR niveau ${L} : ${bad} désaccord(s) sur ${MSR_PER_LEVEL} (${((bad / MSR_PER_LEVEL) * 100).toFixed(2)} %)`);
+      if (examples.length) console.log(examples.join('\n'));
+      expect(bad).toBe(0);
+      // Filtre actif (comportement de l'appli) : tout ensemble montré concorde.
+      for (let i = 0; i < 500; i++) expect(checkMSRSet(generateMSRSet(L, seedOf(L, i))!.set.tabs, generateMSRSet(L, seedOf(L, i))!.set.items).ok).toBe(true);
+    }, 120_000);
+  }
+
+  it('il détecte les erreurs volontaires (mutations) — exemples de désaccords', () => {
+    const shown: string[] = [];
+    const keep = (label: string, r: { ok: boolean; issues: string[] }) => {
+      if (!r.ok && shown.filter((x) => x.startsWith(label)).length < 2) shown.push(`${label} → ${r.issues[0]}`);
+      return r.ok;
+    };
+    let n = 0;
+    let corrections = 0;
+    let rulesChanged = 0;
+    let rulesCaught = 0;
+    for (let i = 0; i < 400; i++) {
+      const L = 1 + (i % 5);
+      const s = generateMSRSet(L, seedOf(L, i))!.set;
+      // 1) Mauvaise option marquée juste, 2) affirmation inversée : toujours détecté.
+      for (const [k, it] of s.items.entries()) {
+        const m = clone(s);
+        if (it.format === 'mc') m.items[k]!.answer = (it.answer + 1) % 5;
+        else m.items[k]!.statements[0]!.answer = !it.statements[0]!.answer;
+        expect(keep(it.format === 'mc' ? 'option marquée fausse' : 'affirmation inversée', checkMSRSet(m.tabs, m.items))).toBe(false);
+        n++;
+      }
+      // 3) Correction du courriel retirée : la réponse change toujours (elle compte, par construction).
+      if (s.hasCorrection) {
+        const m = clone(s);
+        const email = m.tabs.find((t) => t.id === 'email')!;
+        email.paragraphs = email.paragraphs.filter((p) => !p.startsWith('Correction:'));
+        expect(keep('correction retirée', checkMSRSet(m.tabs, m.items))).toBe(false);
+        corrections++;
+      }
+      // 4) Un seuil de la règle modifié dans le texte (remise, plafond, minimum) : souvent détecté.
+      const m = clone(s);
+      let changed = false;
+      for (const t of m.tabs)
+        t.paragraphs = t.paragraphs.map((p) => {
+          if (changed) return p;
+          const q = p.replace(/at least (\d+)%|at most \$(\d+)|(\d+)% for orders|at least (\d+\.\d) may/, (x) => x.replace(/\d+/, (d) => String(Number(d) + 7)));
+          if (q !== p) changed = true;
+          return q;
+        });
+      if (changed) {
+        rulesChanged++;
+        if (!keep('seuil modifié dans le texte', checkMSRSet(m.tabs, m.items))) rulesCaught++;
+      }
+    }
+    // 5) Texte illisible : signalé, jamais accepté.
+    const s = clone(generateMSRSet(3, 99)!.set);
+    s.tabs.find((t) => t.id === 'email')!.paragraphs = ['Hello.'];
+    expect(keep('courriel illisible', checkMSRSet(s.tabs, s.items))).toBe(false);
+    console.log(`Mutations : ${n} réponses faussées, toutes détectées ; ${corrections} corrections retirées, toutes détectées ; ${rulesCaught}/${rulesChanged} seuils modifiés détectés.`);
+    console.log(shown.join('\n'));
+    expect(corrections).toBeGreaterThan(50);
+    expect(rulesCaught / rulesChanged).toBeGreaterThan(0.5);
+  });
+});
+
+describe('Multi-Source Reasoning — rejets voulus et correction', () => {
+  const it0 = () => generateMSRSet(3, 12345)!.set.items.find((x) => x.format === 'mc')!;
+  it('options en double, bonne réponse non marquée, affirmations toutes identiques : refusées', () => {
+    const mc = it0();
+    expect(checkItem({ ...mc, options: [mc.options[0]!, ...mc.options.slice(0, 4)] })).toMatch(/double/);
+    expect(checkItem({ ...mc, errors: mc.errors.map(() => 'miscount' as const) })).toMatch(/bonne réponse/);
+    const st = generateMSRSet(4, 777)!.set.items.find((x) => x.format !== 'mc')!;
+    expect(checkItem({ ...st, statements: st.statements.map((s) => ({ ...s, answer: true })) })).toMatch(/identiques/);
+    expect(checkItem({ ...st, statements: st.statements.slice(0, 2) })).toMatch(/3 affirmations/);
+  });
+
+  it('« Can / Cannot be determined » : chaque affirmation explique toutes les valeurs du domaine énuméré', () => {
+    for (let i = 0; i < 300; i++) {
+      const s = generateMSRSet(5, seedOf(5, i))!.set;
+      const d = s.items.find((x) => x.format === 'determined')!;
+      expect(d.prompt).toMatch(/Suppose instead/);
+      for (const st of d.statements) {
+        expect(st.explanation).toMatch(st.answer ? /always the same, so it can be determined/ : /not always the same, so it cannot be determined/);
+        expect(st.trap).toBe(st.answer ? 'overlooked-invariance' : 'assumed-value');
+        // Au moins deux valeurs énumérées (séparées par « ; »).
+        expect(st.explanation.split(';').length).toBeGreaterThanOrEqual(2);
+      }
+    }
+  });
+
+  it('correction sans point partiel : choix multiple et affirmations', () => {
+    const s = generateMSRSet(4, 2026)!.set;
+    for (let k = 0; k < 3; k++) {
+      const q = msrQuestion(s, k);
+      const it = q.item;
+      if (it.format === 'mc') {
+        expect(gradeGenerated(q, { kind: 'MSR', answers: [it.answer] })).toBe(true);
+        expect(gradeGenerated(q, { kind: 'MSR', answers: [(it.answer + 1) % 5] })).toBe(false);
+        expect(isComplete(q, { kind: 'MSR', answers: [null] })).toBe(false);
+        expect(partsOf(q)).toBe(1);
+      } else {
+        const right = it.statements.map((x) => x.answer);
+        expect(gradeGenerated(q, { kind: 'MSR', answers: right })).toBe(true);
+        expect(gradeGenerated(q, { kind: 'MSR', answers: [!right[0], right[1]!, right[2]!] })).toBe(false);
+        expect(partsRight(q, { kind: 'MSR', answers: [!right[0], right[1]!, right[2]!] })).toBe(2);
+        expect(isComplete(q, { kind: 'MSR', answers: [true, null, false] })).toBe(false);
+      }
+      expect(gradeGenerated(q, { kind: 'TA', answers: [true, true, true] })).toBe(false);
+    }
+  });
+
+  it('identifiant « gen:msr:<version>:<niveau>:<graine>:<rang> » ; rang obligatoire pour MSR seulement', () => {
+    const s = generateMSRSet(2, 99)!.set;
+    const id = msrQuestion(s, 2).id;
+    expect(parseGenRef(id)).toMatchObject({ model: 'msr', type: 'MSR', level: 2, index: 2 });
+    expect(parseGenRef(id.slice(0, id.lastIndexOf(':')))).toBeNull(); // sans rang
+    expect(parseGenRef('gen:ta:1:2:5:1')).toBeNull(); // rang interdit hors MSR
+    expect(parseGenRef(id.slice(0, -1) + '3')).toBeNull(); // rang 0–2
+    expect(genLabel(id)).toMatch(/MSR généré · niv\. 2 · #.* · q3\/3/);
+    expect(refLabel(id)).toMatch(/· q3\/3$/);
+  });
+});
+
+describe('séances générées : composition et chrono', () => {
+  const lv = () => 2;
+  const set = (r: string) => r.slice(0, r.lastIndexOf(':'));
+  it('vendredi : 1 ensemble MSR (3 questions consécutives) + 7 TA/GI en alternance = 10', () => {
+    const refs = composeGenerated(['TA', 'GI', 'MSR'], 10, lv);
+    expect(refs).toHaveLength(10);
+    const msr = refs.filter((r) => r.startsWith('gen:msr:'));
+    expect(msr).toHaveLength(3);
+    expect(new Set(msr.map(set)).size).toBe(1);
+    const at = refs.indexOf(msr[0]!);
+    expect(refs.slice(at, at + 3)).toEqual(msr); // groupées
+    const others = refs.filter((r) => !r.startsWith('gen:msr:')).map((r) => parseGenRef(r)!.type);
+    expect(others).toEqual(['TA', 'GI', 'TA', 'GI', 'TA', 'GI', 'TA']);
+    expect(generatedSplit(['TA', 'GI', 'MSR'], 10)).toEqual({ sets: 1, singles: 7, total: 10 });
+  });
+
+  it('MSR seule : ensembles complets ; 20 questions mêlées : 2 ensembles', () => {
+    expect(composeGenerated(['MSR'], 5, lv)).toHaveLength(6);
+    expect(generatedSplit(['MSR'], 10)).toEqual({ sets: 4, singles: 0, total: 12 });
+    const r20 = composeGenerated(['TA', 'GI', 'MSR'], 20, lv);
+    expect(r20).toHaveLength(20);
+    expect(new Set(r20.filter((r) => r.startsWith('gen:msr:')).map(set)).size).toBe(2);
+    expect(composeGenerated(['TA', 'GI'], 5, lv).every((r) => !r.startsWith('gen:msr:'))).toBe(true);
+  });
+
+  it('+60 s à la 1re question de chaque ensemble MSR seulement', () => {
+    const settings = defaultSettings(new Date('2026-12-03T12:00:00Z'));
+    const refs = composeGenerated(['TA', 'MSR'], 8, lv);
+    const targets = refs.map((_, i) => targetFor(refs, i, settings, new Map()));
+    refs.forEach((r, i) => {
+      const first = r.startsWith('gen:msr:') && (i === 0 || set(refs[i - 1]!) !== set(r));
+      expect(targets[i]).toBe(135 + (first ? 60 : 0));
+    });
+    expect(targets.filter((t) => t === 195)).toHaveLength(generatedSplit(['TA', 'MSR'], 8).sets);
+  });
+
+  it('erreur MSR au carnet : notion « Multi-Source Reasoning généré », marquée « générée »', () => {
+    const s = generateMSRSet(3, 4242)!.set;
+    const q = msrQuestion(s, 0);
+    const settings = defaultSettings(new Date('2026-12-03T12:00:00Z'));
+    const a = {
+      id: 'm1', questionId: q.id, ref: q.id, sessionId: 's', at: '2026-12-18T08:00:00Z', localDate: '2026-12-18',
+      answer: null, correct: false, guessed: false, seconds: 100, targetSec: 195, status: 'faux', type: 'MSR', diff: 'M',
+      source: 'generated', level: 3, response: { kind: 'MSR', answers: [0] },
+    } as Attempt;
+    const [e] = syncLog([], [a], () => undefined, settings);
+    expect(e).toMatchObject({ source: 'generated', book: 'Générateur', section: 'DI', type: 'MSR', notion: 'Multi-Source Reasoning généré, niveau 3' });
   });
 });

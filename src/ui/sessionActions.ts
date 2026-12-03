@@ -2,7 +2,7 @@ import { db, getActiveSession, getSettings, saveSession } from '../db/db';
 import { today } from '../domain/dates';
 import { uuid, type SessionRecord } from '../domain/session';
 import { isBlocked } from '../domain/schedule';
-import { generate, type GenType } from '../gen/index';
+import { composeGenerated, type GenType } from '../gen/index';
 
 export type CorrectionMode = SessionRecord['mode'];
 
@@ -84,11 +84,10 @@ export async function startGeneratedSession(opts: {
   mode?: CorrectionMode;
 }): Promise<boolean> {
   const settings = await getSettings(await db());
-  const order = Array.from({ length: opts.count }, (_, i) => opts.types[i % opts.types.length]!);
-  const refs = order.map((t) => generate(t, opts.level ?? settings.genLevels[t] ?? 1).id);
+  const refs = composeGenerated(opts.types, opts.count, (t) => opts.level ?? settings.genLevels[t] ?? 1);
   return startSession({
     refs,
-    label: opts.label ?? `${opts.count} questions générées (${opts.types.join(' / ')})`,
+    label: opts.label ?? `${refs.length} questions générées (${opts.types.join(' / ')})`,
     planSessionId: opts.planSessionId,
     mode: opts.mode,
   });

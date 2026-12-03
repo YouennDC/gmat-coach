@@ -422,7 +422,7 @@ describe('décision du 30/11 : notion, blocs de fin de créneau, débordement', 
     expect(gen.map((s) => s.week)).toEqual(['S4', 'S5', 'S6', 'S7-B', 'S8-B', 'S9-B', 'S10-B']);
     expect(gen.map((s) => s.date)).toEqual(['2026-12-18', '2026-12-26', '2027-01-01', '2027-01-08', '2027-01-15', '2027-01-22', '2027-01-29']);
     // Le 25 déc. (sans GMAT) glisse au samedi 26.
-    expect(gen.every((s) => s.protected && s.minutes === 45 && s.gen?.count === 10 && s.gen.types.join() === 'TA,GI')).toBe(true);
+    expect(gen.every((s) => s.protected && s.minutes === 45 && s.gen?.count === 10 && s.gen.types.join() === 'TA,GI,MSR')).toBe(true);
     for (const s of gen.filter((x) => x.date !== '2026-12-26')) expect(isoWeekday(s.date!)).toBe(5);
     // Scénario A : rien le vendredi 8 janv. (veille du test : relecture du carnet seulement, décision du 3/12).
     const a = buildPlan(ctx('2026-11-28', {}, { scenario: 'A' }));

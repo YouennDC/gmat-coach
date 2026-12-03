@@ -34,6 +34,8 @@ export interface Settings {
   targetSec: Record<QType, number>;
   /** Secondes ajoutées à la 1re question d'un passage RC (lecture). */
   rcReadBonusSec: number;
+  /** Secondes ajoutées à la 1re question d'un ensemble MSR (lecture des onglets ; décision du 3/12). */
+  msrReadBonusSec: number;
   /** Une question juste au-delà de ce temps va aussi au carnet (même sous sa cible). */
   slowLogSec: number;
   /** Emploi du temps : clé 1 = lundi … 7 = dimanche (ISO). */
@@ -99,8 +101,9 @@ export function defaultSettings(now: Date = new Date()): Settings {
       sectionMax: 90,
       maxAnswerChanges: 3,
     },
-    targetSec: { PS: 128, DS: 135, TPA: 135, RC: 117, CR: 117, TA: 135, GI: 135 },
+    targetSec: { PS: 128, DS: 135, TPA: 135, RC: 117, CR: 117, TA: 135, GI: 135, MSR: 135 },
     rcReadBonusSec: 90,
+    msrReadBonusSec: 60,
     slowLogSec: 180,
     week: {
       1: onsite(),
@@ -125,7 +128,7 @@ export function defaultSettings(now: Date = new Date()): Settings {
     timeShare: { Quant: 1 / 3, Verbal: 1 / 3, DI: 1 / 3 },
     exportReminderDays: 3,
     schoolPriority: null,
-    genLevels: { TA: 1, GI: 1 },
+    genLevels: { TA: 1, GI: 1, MSR: 1 },
     genLevelLog: [],
     lastExportAt: null,
     updatedAt: now.toISOString(),

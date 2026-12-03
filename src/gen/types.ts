@@ -1,8 +1,8 @@
 // Questions générées par le code (V2.1). Contenu en anglais (questions, options, explications).
 // Une question générée n'est jamais stockée : on la régénère depuis son identifiant.
 
-export type GenModel = 'ta' | 'gi';
-export type GenType = 'TA' | 'GI';
+export type GenModel = 'ta' | 'gi' | 'msr';
+export type GenType = 'TA' | 'GI' | 'MSR';
 
 /** Erreurs nommées : chaque distracteur (ou piège d'affirmation) correspond à l'une d'elles. */
 export const NAMED_ERRORS = {
@@ -25,6 +25,21 @@ export const NAMED_ERRORS = {
   'correlation-sign': 'Misjudged the direction of the relationship.',
   'off-by-one': 'Miscounted by one (boundary case).',
   'misread-scale': 'Misread the scale between gridlines (estimate too far from the plotted value).',
+  // Multi-Source Reasoning (V2.1b)
+  'override-missed': 'Missed the correction in the email and used the outdated figure from the table.',
+  'rule-ignored': 'Did not apply one of the rules (discount, fee or threshold).',
+  'wrong-tier': 'Applied the wrong discount tier.',
+  'fee-misapplied': 'Handled the fee incorrectly (added it when it does not apply, skipped it, or discounted it).',
+  'min-order': 'Used the minimum order instead of the quantity actually ordered.',
+  'wrong-row': 'Read the wrong row of the table.',
+  'missed-requirement': 'Overlooked one of the requirements.',
+  'failed-requirement': 'Chose an option that fails at least one requirement.',
+  'not-best': 'Chose an option that meets the requirements but is not the best one.',
+  miscount: 'Miscounted the rows that meet all of the requirements.',
+  'skip-rule': 'Stopped at the first item that did not fit instead of skipping it and continuing down the ranking.',
+  'rank-order': 'Went through the ranking in the wrong order.',
+  'assumed-value': 'Treated the unknown as fixed: other allowed values give a different result.',
+  'overlooked-invariance': 'Every allowed value gives the same result, so it can be determined.',
 } as const;
 export type NamedError = keyof typeof NAMED_ERRORS;
 
@@ -153,7 +168,72 @@ export interface GIQuestion {
   blanks: [GIBlank, GIBlank];
 }
 
-export type GeneratedQuestion = TAQuestion | GIQuestion;
+// ---------------------------------------------------------------------------
+// Multi-Source Reasoning calculable (V2.1b)
+// ---------------------------------------------------------------------------
 
-/** Réponse de l'utilisateur à une question générée. */
-export type GenResponse = { kind: 'TA'; answers: Array<boolean | null> } | { kind: 'GI'; answers: Array<number | null> };
+export type MSRTabId = 'table' | 'email' | 'policy';
+
+export interface MSRTable {
+  rowHeader: string;
+  columns: Array<{ label: string; decimals: number; prefix?: string }>;
+  rowLabels: string[];
+  /** Valeurs affichées (unités d'affichage). */
+  rows: number[][];
+}
+
+export interface MSRTab {
+  id: MSRTabId;
+  title: string;
+  /** En-tête d'un courriel (From / To / Subject). */
+  meta?: string[];
+  paragraphs: string[];
+  table?: MSRTable;
+}
+
+/** mc : choix multiple à 5 options ; les autres : tableau de 3 affirmations à deux réponses. */
+export type MSRFormat = 'mc' | 'yes-no' | 'true-false' | 'determined';
+
+export interface MSRStatement {
+  text: string;
+  answer: boolean;
+  trap: NamedError;
+  explanation: string;
+}
+
+export interface MSRItem {
+  /** Famille de question (cost, best, count, comply, approval, determined, total, eligible, selected). */
+  kind: string;
+  format: MSRFormat;
+  prompt: string;
+  /** Choix multiple : options, bonne réponse, erreur nommée de chaque option (null = bonne). */
+  options: string[];
+  answer: number;
+  errors: Array<NamedError | null>;
+  /** Affirmations (formats à deux réponses). */
+  statements: MSRStatement[];
+  explanation: string;
+  /** Onglets nécessaires (calculés : un onglet compte s'il change la réponse quand on l'ignore). */
+  sources: MSRTabId[];
+}
+
+/** Une question d'un ensemble MSR : les onglets sont partagés par les 3 questions de l'ensemble. */
+export interface MSRQuestion {
+  kind: 'MSR';
+  id: string;
+  level: number;
+  seed: number;
+  /** Rang dans l'ensemble (0, 1, 2). */
+  index: number;
+  context: string;
+  tabs: MSRTab[];
+  item: MSRItem;
+}
+
+export type GeneratedQuestion = TAQuestion | GIQuestion | MSRQuestion;
+
+/** Réponse de l'utilisateur à une question générée (MSR : [option] ou une réponse par affirmation). */
+export type GenResponse =
+  | { kind: 'TA'; answers: Array<boolean | null> }
+  | { kind: 'GI'; answers: Array<number | null> }
+  | { kind: 'MSR'; answers: Array<number | boolean | null> };

@@ -2,8 +2,8 @@
 // Ce sont des numéros et des étiquettes publics (table des matières), pas du contenu des livres.
 
 export type BookId = 'og' | 'qr' | 'vr';
-/** Types des livres (PS, DS, TPA, RC, CR) + types générés par le code (TA, GI : V2.1a). */
-export type QType = 'PS' | 'DS' | 'TPA' | 'RC' | 'CR' | 'TA' | 'GI';
+/** Types des livres (PS, DS, TPA, RC, CR) + types générés par le code (TA, GI : V2.1a ; MSR : V2.1b). */
+export type QType = 'PS' | 'DS' | 'TPA' | 'RC' | 'CR' | 'TA' | 'GI' | 'MSR';
 export type Diff = 'E' | 'M' | 'H';
 export type Section = 'Quant' | 'Verbal' | 'DI';
 export type AnswerKey = 'A' | 'B' | 'C' | 'D' | 'E';
@@ -22,6 +22,7 @@ export const TYPES: Record<QType, { label: string; section: Section }> = {
   CR: { label: 'Critical Reasoning', section: 'Verbal' },
   TA: { label: 'Table Analysis', section: 'DI' },
   GI: { label: 'Graphics Interpretation', section: 'DI' },
+  MSR: { label: 'Multi-Source Reasoning', section: 'DI' },
 };
 
 /** Types présents dans les livres (les autres ne sont que générés). */
@@ -87,9 +88,10 @@ export const refId = (book: BookId, n: number): string => `${book}:${n}`;
 
 export function refLabel(ref: string): string {
   if (ref.startsWith('gen:')) {
-    // « gen:ta:1:3:12345 » → « TA généré · niv. 3 · #9ix »
-    const [, model, , level, seed] = ref.split(':');
-    return `${model?.toUpperCase()} généré · niv. ${level} · #${Number(seed).toString(36).slice(-4)}`;
+    // « gen:ta:1:3:12345 » → « TA généré · niv. 3 · #9ix » ; MSR : « … · q2/3 » (rang dans l'ensemble).
+    const [, model, , level, seed, index] = ref.split(':');
+    const q = index !== undefined ? ` · q${Number(index) + 1}/3` : '';
+    return `${model?.toUpperCase()} généré · niv. ${level} · #${Number(seed).toString(36).slice(-4)}${q}`;
   }
   const [b, n] = ref.split(':') as [BookId, string];
   return `${BOOKS[b]?.short ?? b} ${n}`;

@@ -198,7 +198,7 @@ export function buildToday(plan: PlanResult, ctx: PlanContext, due: DueReview[] 
       `Phase : ${TIMED[s.timed]}.`,
     ];
     if (s.carried) why.push('Séance décalée depuis sa semaine d’origine (capacité dépassée ou rattrapage).');
-    if (s.gen) why.push('Questions Data Insights générées par le code (TA, GI : absentes de tes livres) ; jamais coupées.');
+    if (s.gen) why.push('Questions Data Insights générées par le code (TA, GI, MSR : absentes de tes livres) ; jamais coupées.');
     else if (s.protected) why.push(`${s.type ? TYPES[s.type].section === 'DI' ? 'Data Insights' : 'Critical Reasoning' : 'Élément'} : jamais coupé.`);
     const note = itemNote(s);
     if (note) why.push(note);

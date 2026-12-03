@@ -326,12 +326,13 @@ const GEN_FRIDAY_WEEKS = ['S4', 'S5', 'S6', 'S7-B', 'S8-B', 'S9-B', 'S10-B'];
 /** Jours sans GMAT connus à la construction du plan (24–25 déc.) : la séance glisse au jour suivant. */
 const NO_GMAT: LocalDate[] = ['2026-12-24', '2026-12-25'];
 
-/** Types générés disponibles (V2.1a : TA et GI ; la MSR s'ajoutera en V2.1b). */
-export const GEN_DI_TYPES: QType[] = ['TA', 'GI'];
+/** Types générés du vendredi (V2.1a : TA et GI ; V2.1b : + 1 ensemble MSR, soit 1 ensemble + 7 TA/GI). */
+export const GEN_DI_TYPES: QType[] = ['TA', 'GI', 'MSR'];
 
 /**
- * Chaque vendredi de S4 à S10 : 10 questions TA/GI générées, comptées comme Data Insights,
- * donc jamais coupées. Un vendredi sans GMAT (25 déc.) glisse au jour suivant de la même semaine.
+ * Chaque vendredi de S4 à S10 : 10 questions générées (1 ensemble MSR de 3 + 7 TA/GI en alternance),
+ * comptées comme Data Insights, donc jamais coupées. Un vendredi sans GMAT (25 déc.) glisse au jour
+ * suivant de la même semaine. Identifiants inchangés depuis V2.1a (un vendredi déjà fait le reste).
  */
 function fridayGenerated(): PlanItem[] {
   return GEN_FRIDAY_WEEKS.map((id) => {
@@ -343,14 +344,14 @@ function fridayGenerated(): PlanItem[] {
       id: `${id}-GEN-DI`,
       week: id,
       kind: 'generated' as const,
-      label: '10 questions Data Insights générées (TA / GI)',
+      label: '10 questions Data Insights générées (TA / GI / MSR)',
       section: 'DI' as const,
       gen: { types: GEN_DI_TYPES, count: 10 },
       minutes: 45,
       date: d,
       protected: true,
       timed: w.timed === 'none' ? ('blocks' as const) : w.timed,
-      note: 'Questions générées par le code (Table Analysis, Graphics Interpretation) : absentes des livres.',
+      note: 'Questions générées par le code (1 ensemble Multi-Source Reasoning + 7 Table Analysis / Graphics Interpretation) : absentes des livres.',
     };
   });
 }
