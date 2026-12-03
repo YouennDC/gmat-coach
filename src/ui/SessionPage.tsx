@@ -13,6 +13,9 @@ import {
   getSessionAttempts,
   getSettings,
   getLogEntries,
+  getFlags,
+  getSession,
+  setLogDoubtful,
   syncLogDb,
   saveSession,
   savePlanState,
@@ -34,6 +37,10 @@ import {
   type GeneratedQuestion,
 } from '../gen/index';
 import { GenView } from './GenView';
+import { flagGenerated, unflag } from './flagActions';
+import { DrillPage } from './DrillPage';
+import { DRILL_MODULES } from '../gen/drill';
+import { excludedIds, type Flag } from '../domain/flags';
 import { markItemDone } from '../domain/schedule';
 import { BOOKS, DIFFS, TYPES, refLabel, type AnswerKey, type BookId, type Diff, type QType } from '../domain/books';
 import { localDateOf, today as todayLocal } from '../domain/dates';
@@ -61,6 +68,7 @@ import {
   type RuleAdvice,
   type SessionAnswer,
   type SessionRecord,
+  type SessionResult,
 } from '../domain/session';
 import type { Settings } from '../domain/settings';
 import { Calculator } from './Calculator';
@@ -81,9 +89,18 @@ interface Env {
   session: SessionRecord | undefined;
 }
 
+const isDrillHash = () => /^#\/seance\/entraineur/.test(location.hash);
+
 export function SessionPage() {
   const [env, setEnv] = useState<Env | null>(null);
   const [finished, setFinished] = useState<SessionRecord | null>(null);
+  // Sous-écran Entraîneur (#/seance/entraineur) : accessible sans pack, même pendant une séance en pause.
+  const [drill, setDrill] = useState(isDrillHash);
+  useEffect(() => {
+    const onHash = () => setDrill(isDrillHash());
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
   const load = async () => {
     const d = await db();
     const [settings, catalog, attempts, session] = await Promise.all([
@@ -98,6 +115,15 @@ export function SessionPage() {
     void load();
   }, []);
 
+  if (drill && !env?.session?.state?.startsWith('in-progress'))
+    return (
+      <DrillPage
+        onExit={() => {
+          location.hash = '#/seance';
+          void load();
+        }}
+      />
+    );
   if (!env) return <p class="muted">Chargement…</p>;
   if (finished) return <Results rec={finished} settings={env.settings} onClose={() => (setFinished(null), void load())} />;
   if (!env.catalog) return <p class="notice small">Importe d’abord le pack privé (onglet Plus) : il contient les corrigés.</p>;
@@ -222,6 +248,16 @@ function Composer({ env, onStarted }: { env: Env; onStarted: () => void }) {
 
   return (
     <div class="composer">
+      <section class="card" data-testid="drill-card">
+        <h2>Calcul mental (entraîneur)</h2>
+        <p class="muted small">
+          9 modules, niveaux 1–5 · Infini, Sprint 3 min ou Série de 20 ·{' '}
+          {DRILL_MODULES.filter((m) => env.settings.drill.selected.includes(m)).length} module(s) coché(s).
+        </p>
+        <a class="btn wide" href="#/seance/entraineur" data-testid="open-drill">
+          Ouvrir l’entraîneur
+        </a>
+      </section>
       <GeneratorsCard settings={env.settings} mode={mode} onStarted={onStarted} />
       <section class="card">
         <h2>Composer une séance</h2>
@@ -352,6 +388,8 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
   const [guessed, setGuessed] = useState(false);
   const [feedback, setFeedback] = useState<{ correct: boolean; key: AnswerKey | null; explPage: number | null } | null>(null);
   const [showCalc, setShowCalc] = useState(false);
+  /** Question marquée douteuse après la correction (affichage). */
+  const [doubtful, setDoubtful] = useState<string | null>(null);
   const [, force] = useState(0);
   const wake = useWakeLock(true);
 
@@ -422,8 +460,24 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
     setTpa({ col1: null, col2: null });
     setFeedback(null);
     setShowCalc(false);
+    setDoubtful(null);
     clock.current = { acc: 0, since: performance.now() };
     if (base.current >= base.refs.length) await finish(base);
+  };
+
+  /** « Question douteuse » : avant de répondre, passée sans être comptée ; après, tentative exclue. */
+  const markDoubtful = async () => {
+    if (!cur.gen) return;
+    if (feedback) {
+      const ans = rec.answers[i];
+      await flagGenerated({ q: cur.gen, sessionId: rec.id, index: i, attemptId: ans?.attemptId ?? null, response: ans?.response ?? null });
+      setDoubtful(cur.ref);
+      return;
+    }
+    if (!window.confirm('Marquer cette question comme douteuse ?\nElle sera passée sans être comptée et ira dans « À examiner » (Plus).')) return;
+    await flagGenerated({ q: cur.gen, sessionId: rec.id, index: i, attemptId: null, response: genResp });
+    const next = await persist({ current: i + 1, currentSeconds: 0 });
+    await nextQuestion(next);
   };
 
   const validate = async () => {
@@ -475,8 +529,11 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
     }
     // Révisions J+3/J+10 : pas de règle 70/50 (ce n'est pas une série d'un type).
     const prev = (await getDoneSessions(d)).filter((s) => !s.review);
+    // Questions douteuses : hors score, hors groupes et hors niveau automatique (décision du 3/12).
+    const excl = excludedIds(await getFlags(d));
+    const kept = attempts.filter((a) => !excl.has(a.id));
     // Questions officielles et générées : règles 70/50 séparées (statistiques séparées).
-    const official = attempts.filter((a) => !isGenerated(a));
+    const official = kept.filter((a) => !isGenerated(a));
     const groups = groupsOf(official);
     const familyOf = (id: string) => props.catalog.find((q) => q.id === id)?.refs[0]?.family;
     const advice = base.review
@@ -489,7 +546,7 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
           familyOf,
         );
     // Générateurs : ajustement automatique du niveau (message + « Annuler »), décision du 2/12.
-    const genGroups = genGroupsOf(attempts);
+    const genGroups = genGroupsOf(kept);
     const s0 = await getSettings(d);
     const genAdjust = base.review
       ? []
@@ -506,7 +563,7 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
       ...base,
       state: 'done',
       endedAt: new Date().toISOString(),
-      result: { ...summarize(attempts), groups, advice, genGroups, genAdjust },
+      result: { ...summarize(kept), groups, advice, genGroups, genAdjust, excluded: attempts.length - kept.length },
       updatedAt: new Date().toISOString(),
     };
     await saveSession(d, done);
@@ -515,8 +572,9 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
       const st = await getPlanState(d);
       await savePlanState(d, markItemDone(st, base.planSessionId, base.localDate, true));
     }
-    // Carnet : nouvelles lignes et révisions cochées ou relancées.
+    // Carnet : nouvelles lignes et révisions cochées ou relancées ; lignes des questions douteuses marquées.
     await syncLogDb(d, settings);
+    for (const a of attempts) if (excl.has(a.id)) await setLogDoubtful(d, a.id, true);
     props.onFinish(done);
   };
 
@@ -556,7 +614,20 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
         ) : (
           <p class="muted small">L’énoncé est dans ton PDF ({BOOKS[cur.ref.split(':')[0] as BookId].label}, n° {cur.ref.split(':')[1]}).</p>
         )}
-        {cur.gen && <p class="muted small">Question générée par le code (anglais) — statistiques séparées des questions officielles.</p>}
+        {cur.gen && (
+          <div class="doubt-row">
+            <p class="muted small">Question générée par le code (anglais) — statistiques séparées des questions officielles.</p>
+            {doubtful === cur.ref ? (
+              <p class="small notice" data-testid="flagged">
+                Marquée douteuse : exclue des statistiques et du niveau, à retrouver dans Plus › À examiner.
+              </p>
+            ) : (
+              <button class="btn link" data-testid="flag-doubtful" onClick={() => void markDoubtful()}>
+                Question douteuse
+              </button>
+            )}
+          </div>
+        )}
         {wake === 'unsupported' && <p class="muted small">Écran : garde-le allumé toi-même (verrou d’écran non pris en charge ici).</p>}
         {di && (
           <button class="btn" aria-expanded={showCalc} onClick={() => setShowCalc((x) => !x)} data-testid="calc-toggle">
@@ -647,9 +718,28 @@ function Results({ rec, settings, onClose }: { rec: SessionRecord; settings: Set
   useEffect(() => {
     void (async () => setAttempts((await getSessionAttempts(await db(), rec.id)).sort((a, b) => a.at.localeCompare(b.at))))();
   }, [rec.id]);
-  const r = rec.result!;
-  const pct = Math.round((r.correct / r.n) * 100);
-  const toLog = attempts.filter((a) => needsLogEntry(a, settings));
+  // Résultat rechargé après une question marquée douteuse (score et groupes recalculés).
+  const [r, setRes] = useState<SessionResult>(rec.result!);
+  const [flags, setFlags] = useState<Flag[]>([]);
+  const reloadFlags = async () => {
+    const d = await db();
+    setFlags(await getFlags(d));
+    const s = await getSession(d, rec.id);
+    if (s?.result) setRes(s.result);
+  };
+  useEffect(() => {
+    void reloadFlags();
+  }, [rec.id]);
+  const excl = excludedIds(flags);
+  const toggleDoubtful = async (a: Attempt) => {
+    const f = flags.find((x) => x.attemptId === a.id);
+    if (f) await unflag(f);
+    else await flagGenerated({ q: regenerate(a.ref), sessionId: rec.id, index: rec.refs.indexOf(a.ref), attemptId: a.id, response: a.response ?? null });
+    await reloadFlags();
+    setAttempts((x) => [...x]); // relit le carnet (ligne marquée ou démarquée)
+  };
+  const pct = r.n ? Math.round((r.correct / r.n) * 100) : 0;
+  const toLog = attempts.filter((a) => needsLogEntry(a, settings) && !excl.has(a.id));
   const [entries, setEntries] = useState<LogEntry[]>([]);
   useEffect(() => {
     void (async () => {
@@ -691,7 +781,10 @@ function Results({ rec, settings, onClose }: { rec: SessionRecord; settings: Set
             <strong data-testid="score">
               {r.correct} / {r.n}
             </strong>
-            <span>bonnes réponses ({pct} %)</span>
+            <span>
+              bonnes réponses ({pct} %)
+              {r.excluded ? <span data-testid="excluded"> · {r.excluded} douteuse{r.excluded > 1 ? 's' : ''} exclue{r.excluded > 1 ? 's' : ''}</span> : null}
+            </span>
           </div>
           <div class="kpi">
             <strong>
@@ -772,11 +865,14 @@ function Results({ rec, settings, onClose }: { rec: SessionRecord; settings: Set
                 <th>Bonne</th>
                 <th>Temps</th>
                 <th>Statut</th>
+                <th>
+                  <span class="sr-only">Question douteuse</span>
+                </th>
               </tr>
             </thead>
             <tbody>
               {attempts.map((a) => (
-                <tr key={a.id} class={`st-${a.status}`}>
+                <tr key={a.id} class={`st-${a.status} ${excl.has(a.id) ? 'doubtful' : ''}`}>
                   <td>{refLabel(a.ref)}</td>
                   {isGenerated(a) ? (
                     <>
@@ -795,6 +891,14 @@ function Results({ rec, settings, onClose }: { rec: SessionRecord; settings: Set
                   <td>
                     {STATUS_LABEL[a.status]}
                     {a.guessed && a.correct ? ' (deviné)' : ''}
+                    {excl.has(a.id) ? ' · douteuse' : ''}
+                  </td>
+                  <td>
+                    {isGenerated(a) && (
+                      <button class="btn link small" data-testid="toggle-doubtful" onClick={() => void toggleDoubtful(a)}>
+                        {excl.has(a.id) ? 'Retirer « douteuse »' : 'Douteuse'}
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}

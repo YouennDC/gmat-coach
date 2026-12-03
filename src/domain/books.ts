@@ -89,6 +89,11 @@ export const refId = (book: BookId, n: number): string => `${book}:${n}`;
 export function refLabel(ref: string): string {
   if (ref.startsWith('gen:')) {
     // « gen:ta:1:3:12345 » → « TA généré · niv. 3 · #9ix » ; MSR : « … · q2/3 » (rang dans l'ensemble).
+    if (ref.startsWith('gen:drill:')) {
+      // « gen:drill:calc:1:3:12345 » → « Entraîneur (calc) · niv. 3 · #9ix »
+      const [, , mod, , lv, sd] = ref.split(':');
+      return `Entraîneur (${mod}) · niv. ${lv} · #${Number(sd).toString(36).slice(-4)}`;
+    }
     const [, model, , level, seed, index] = ref.split(':');
     const q = index !== undefined ? ` · q${Number(index) + 1}/3` : '';
     return `${model?.toUpperCase()} généré · niv. ${level} · #${Number(seed).toString(36).slice(-4)}${q}`;

@@ -6,7 +6,7 @@
 //    depuis ce jour (nouvelle ligne) ; juste → l'étape est cochée ;
 //  - les retards ne sont jamais supprimés, triés du plus ancien au plus récent.
 
-import { BOOKS, TYPES, type BookId, type QType, type Section } from './books.ts';
+import { BOOKS, TYPES, refLabel, type BookId, type QType, type Section } from './books.ts';
 import { addDays, compareLocal, daysBetween, type LocalDate } from './dates.ts';
 import { parseRef } from './schedule.ts';
 import { needsLogEntry, type Attempt } from './session.ts';
@@ -58,6 +58,8 @@ export interface LogEntry {
   /** Révision refaite et encore ratée : cycle relancé par une nouvelle ligne. */
   supersededBy?: string;
   supersededOn?: LocalDate;
+  /** Question générée marquée « douteuse » (V2.1e) : ligne gardée, hors « À revoir ». */
+  doubtful?: boolean;
   updatedAt: string;
 }
 
@@ -106,6 +108,41 @@ export function entryFromAttempt(a: Attempt, info: QuestionInfo | undefined, now
   };
 }
 
+/**
+ * Erreur de l'entraîneur envoyée au carnet à la main (« Au carnet », décision du 3/12) : même forme que
+ * les lignes importées du CSV de l'entraîneur (référence vide : révision cochée à la main, pas rejouée).
+ */
+export function entryFromDrill(
+  d: { id: string; ref: string; localDate: LocalDate; seconds: number; given: string },
+  info: { moduleLabel: string; sub: string; question: string; expected: string },
+  now: Date,
+): LogEntry {
+  return {
+    id: `log-${d.id}`,
+    attemptId: d.id,
+    questionId: d.ref,
+    ref: '',
+    source: 'generated',
+    date: d.localDate,
+    book: 'Entraîneur',
+    n: 0,
+    section: 'Quant',
+    type: 'PS',
+    notion: `${info.moduleLabel} — ${info.sub}`,
+    family: 'calcul mental',
+    result: 'Faux',
+    cause: null,
+    trap: null,
+    trapOther: '',
+    minutes: Math.round(d.seconds / 6) / 10,
+    broke: `${info.question} → répondu ${d.given}, attendu ${info.expected}`,
+    rule: '',
+    j3DoneAt: null,
+    j10DoneAt: null,
+    updatedAt: now.toISOString(),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Échéances
 // ---------------------------------------------------------------------------
@@ -123,7 +160,7 @@ export function j10Due(e: Pick<LogEntry, 'date' | 'j3DoneAt'>): LocalDate | null
 
 /** Étape en attente et sa date, ou null si le cycle est terminé ou relancé ailleurs. */
 export function pending(e: LogEntry): { step: Step; due: LocalDate } | null {
-  if (e.supersededBy) return null;
+  if (e.supersededBy || e.doubtful) return null;
   if (!e.j3DoneAt) return { step: 'J+3', due: j3Due(e) };
   if (!e.j10DoneAt) return { step: 'J+10', due: j10Due(e)! };
   return null;
@@ -279,11 +316,15 @@ export function tickStep(e: LogEntry, today: LocalDate, now: Date = new Date()):
     : { ...e, j10DoneAt: today, j10By: 'manual', updatedAt: now.toISOString() };
 }
 
+/** Libellé d'une ligne : la référence, ou « Entraîneur · notion » pour une ligne sans référence. */
+export const entryLabel = (e: Pick<LogEntry, 'ref' | 'book' | 'notion'>): string => (e.ref ? refLabel(e.ref) : `${e.book} · ${e.notion}`);
+
 /** « Correction / règle » attendue pour les causes Concept et Piège. */
 export const missingRule = (e: Pick<LogEntry, 'cause' | 'rule'>): boolean =>
   (e.cause === 'Concept' || e.cause === 'Piège') && !e.rule.trim();
 
 export function stepLabel(e: LogEntry): string {
+  if (e.doubtful) return 'question douteuse (hors révisions)';
   if (e.supersededBy) return `relancée le ${e.supersededOn}`;
   const p = pending(e);
   if (!p) return 'cycle terminé';

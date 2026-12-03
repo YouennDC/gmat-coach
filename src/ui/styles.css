@@ -767,6 +767,8 @@ code {
 
 .table-wrap {
   overflow-x: auto;
+  /* Contient aussi les éléments en position absolue (ex. libellés .sr-only) : jamais de débordement de page. */
+  position: relative;
 }
 
 .detail {
@@ -1252,4 +1254,182 @@ h2.inline {
   margin-right: 6px;
   border-radius: 2px;
   vertical-align: -1px;
+}
+
+/* ---------- V2.1e : entraîneur et questions douteuses ---------- */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.doubt-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+
+.doubt-row p {
+  margin: 0;
+}
+
+tr.doubtful td {
+  opacity: 0.6;
+}
+
+.btn.link.small {
+  min-height: 44px;
+  font-size: 0.85rem;
+}
+
+.drill {
+  display: grid;
+  gap: 12px;
+}
+
+/* Les tableaux défilent dans leur cadre : une carte ne s'élargit jamais au-delà de l'écran. */
+.drill > * {
+  min-width: 0;
+}
+
+.drill > .card {
+  margin-top: 0;
+}
+
+.drill-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tag {
+  display: inline-block;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.tag.retry {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--warn) 18%, var(--surface));
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.drill-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.drill-bar i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.drill-bar.late i {
+  background: var(--warn);
+}
+
+.drill-q {
+  margin: 8px 0 0;
+  font-size: 1.9rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.drill-q.long {
+  font-size: 1.2rem;
+  font-weight: 600;
+}
+
+.drill-exp {
+  margin: 8px 0 0;
+  white-space: pre-line;
+  font-size: 0.95rem;
+}
+
+.drill-answer {
+  display: grid;
+  gap: 8px;
+}
+
+.drill-input {
+  min-height: 56px;
+  padding: 0 14px;
+  border: 2px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 1.5rem;
+  font-variant-numeric: tabular-nums;
+  width: 100%;
+}
+
+.ko-text {
+  color: var(--ko);
+}
+
+.big-score {
+  margin: 0;
+  font-size: 2.4rem;
+  font-weight: 700;
+}
+
+details.card > summary {
+  cursor: pointer;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+}
+
+h2.inline {
+  display: inline;
+  margin: 0;
+}
+
+.drill-errors,
+.flag-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.drill-errors li,
+.flag-list li {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+.drill-errors p,
+.flag-list p {
+  margin: 0 0 4px;
+}
+
+.flag-text {
+  white-space: pre-wrap;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  max-height: 40vh;
+  overflow: auto;
+}
+
+.copy-fallback {
+  width: 100%;
+  font-family: var(--mono);
+  font-size: 0.8rem;
 }

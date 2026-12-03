@@ -15,6 +15,8 @@ import {
 } from '../src/db/db';
 import { markItemDone } from '../src/domain/schedule';
 import { addAttempt, doneMap, failedSet, getAttempts, getInProgressSession, saveSession, splitStored } from '../src/db/db';
+import { eraseRecord, getFlags, getLogEntries, putFlag, readAllData, setLogDoubtful } from '../src/db/db';
+import { emptyData, mergeData } from '../src/domain/backup';
 import type { Attempt, SessionRecord } from '../src/domain/session';
 import { defaultSettings, withDefaults } from '../src/domain/settings';
 import { fakePack } from './fixtures/fakeAtelier';
@@ -111,7 +113,7 @@ describe('migrations et état du plan', () => {
     v6.close();
 
     const v7 = await openCoachDb();
-    expect(v7.version).toBe(7);
+    expect(v7.version).toBe(8);
     expect(await countQuestions(v7)).toBe(1297);
     const q741 = (await getQuestionByRef(v7, 'og:741'))!;
     const q239 = (await getQuestionByRef(v7, 'vr:239'))!;
@@ -135,14 +137,33 @@ describe('migrations et état du plan', () => {
     expect(splitStored(q, 'vr:9')).toBeNull();
   });
 
-  it('migration v1 → v7 : le pack et les réglages importés en V1.1 sont conservés', async () => {
+  it('migration v7 → v8 : stores entraîneur et questions douteuses créés, données conservées', async () => {
+    const v7 = await openCoachDb('gmat-coach', 7);
+    await importPack(v7, fakePack());
+    await addAttempt(v7, { id: 'a1', questionId: 'og:620', ref: 'og:620', sessionId: 's', at: '2026-12-01T08:00:00Z', localDate: '2026-12-01' } as never);
+    await saveSettings(v7, { ...(await getSettings(v7)), genLevels: { TA: 3, GI: 2 } });
+    expect(v7.objectStoreNames.contains('drills')).toBe(false);
+    v7.close();
+    const v8 = await openCoachDb();
+    expect(v8.version).toBe(8);
+    expect(v8.objectStoreNames.contains('drills')).toBe(true);
+    expect(v8.objectStoreNames.contains('flags')).toBe(true);
+    expect(await countQuestions(v8)).toBe(1297);
+    expect((await getAttempts(v8)).map((a) => a.id)).toEqual(['a1']);
+    const s = await getSettings(v8);
+    expect(s.genLevels).toEqual({ TA: 3, GI: 2, MSR: 1 }); // réglages d'avant : complétés
+    expect(s.drill.levels.calc).toBe(1);
+    expect(s.drill.selected).toHaveLength(9);
+  });
+
+  it('migration v1 → v8 : le pack et les réglages importés en V1.1 sont conservés', async () => {
     const v1 = await openCoachDb('gmat-coach', 1);
     await importPack(v1, fakePack());
     await saveSettings(v1, { ...(await getSettings(v1)), exportReminderDays: 5 });
     expect(v1.objectStoreNames.contains('plan')).toBe(false);
     v1.close();
     const v2 = await openCoachDb();
-    expect(v2.version).toBe(7);
+    expect(v2.version).toBe(8);
     expect(v2.objectStoreNames.contains('tombstones')).toBe(true);
     expect(v2.objectStoreNames.contains('logEntries')).toBe(true);
     expect(v2.objectStoreNames.contains('mocks')).toBe(true);
@@ -172,6 +193,34 @@ describe('migrations et état du plan', () => {
     expect(cat).toHaveLength(1297);
     expect(cat[0]!.id).toBe('og:1');
     expect(JSON.stringify(cat)).not.toMatch(/"key"/);
+  });
+});
+
+describe('questions douteuses (v8)', () => {
+  const flag = (updatedAt: string) =>
+    ({ id: 'flag:a1', ref: 'gen:ta:1:2:3', kind: 'TA', attemptId: 'a1', drillId: null, sessionId: 's', skipped: false, myAnswer: '', expected: '', question: '', at: updatedAt, updatedAt }) as const;
+
+  it('« Retirer » puis marquer de nouveau (même instant) : le marquage survit à la fusion avec un autre appareil', async () => {
+    const d = await openCoachDb();
+    const t = '2026-12-03T17:00:00.000Z';
+    await putFlag(d, flag(t));
+    await eraseRecord(d, 'flags', 'flag:a1', new Date(t));
+    expect(await getFlags(d)).toHaveLength(0);
+    await putFlag(d, flag(t)); // même milliseconde que l'effacement
+    const local = await readAllData(d);
+    expect(local.tombstones).toEqual([]); // la trace de « Retirer » est annulée par le nouveau marquage
+    const other = mergeData(emptyData(), local).data;
+    expect(other.flags.map((f) => f.id)).toEqual(['flag:a1']);
+  });
+
+  it('ligne de carnet : marquée puis démarquée « douteuse »', async () => {
+    const d = await openCoachDb();
+    await d.put('logEntries', { id: 'log-a1', attemptId: 'a1', questionId: 'q', ref: 'gen:ta:1:2:3', date: '2026-12-01', updatedAt: 'x' } as never);
+    await setLogDoubtful(d, 'a1', true);
+    expect((await getLogEntries(d))[0]!.doubtful).toBe(true);
+    await setLogDoubtful(d, 'a1', false);
+    expect((await getLogEntries(d))[0]!.doubtful).toBe(false);
+    await setLogDoubtful(d, 'inconnue', true); // sans ligne : rien
   });
 });
 

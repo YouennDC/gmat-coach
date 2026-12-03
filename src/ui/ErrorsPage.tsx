@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { db, getLogEntries, getSettings, putLogEntry, syncLogDb } from '../db/db';
-import { refLabel } from '../domain/books';
 import { formatFr, today as todayLocal, type LocalDate } from '../domain/dates';
-import { CAUSES, dueReviews, missingRule, tickStep, upcomingReviews, type Cause, type LogEntry, type Result } from '../domain/log';
+import { CAUSES, dueReviews, entryLabel, missingRule, tickStep, upcomingReviews, type Cause, type LogEntry, type Result } from '../domain/log';
 import type { Settings } from '../domain/settings';
 import { hm } from '../domain/today';
 import { LogEditor } from './LogEditor';
@@ -79,7 +78,7 @@ function Review({ entries, today, settings, onChange }: { entries: LogEntry[]; t
                   </span>
                   <span class="muted small">≈ {d.minutes} min</span>
                 </div>
-                <h2 class="todo-title">{refLabel(d.entry.ref)}</h2>
+                <h2 class="todo-title">{entryLabel(d.entry)}</h2>
                 <p class="muted small">
                   Erreur du {formatFr(d.entry.date, false)} · {d.entry.result}
                   {d.entry.cause ? ` · ${d.entry.cause}` : ''}
@@ -109,7 +108,7 @@ function Review({ entries, today, settings, onChange }: { entries: LogEntry[]; t
           <ul>
             {upcoming.map((u) => (
               <li key={u.entry.id}>
-                {refLabel(u.entry.ref)} · {u.step} le {formatFr(u.due, false)}
+                {entryLabel(u.entry)} · {u.step} le {formatFr(u.due, false)}
               </li>
             ))}
           </ul>

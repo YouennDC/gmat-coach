@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { db, putLogEntry } from '../db/db';
-import { refLabel } from '../domain/books';
-import { CAUSES, TRAPS, missingRule, stepLabel, type Cause, type LogEntry, type Trap } from '../domain/log';
+import { CAUSES, TRAPS, entryLabel, missingRule, stepLabel, type Cause, type LogEntry, type Trap } from '../domain/log';
 
 /** Délai sans frappe avant l'enregistrement automatique d'un champ libre. */
 export const AUTOSAVE_MS = 1000;
@@ -59,7 +58,7 @@ export function LogEditor({ entry, onChange, compact }: { entry: LogEntry; onCha
   return (
     <article class={`log-entry ${missingRule(e) ? 'needs-rule' : ''}`} data-testid="log-entry" data-ref={e.ref}>
       <header class="log-head">
-        <strong>{refLabel(e.ref)}</strong>
+        <strong>{entryLabel(e)}</strong>
         <span class={`chip res-${e.result === 'Faux' ? 'ko' : 'warn'}`}>{e.result}</span>
         <span class="muted small">
           {e.section} · {e.type} · {minutes} min{e.notion ? ` · ${e.notion}` : ''}
@@ -68,7 +67,7 @@ export function LogEditor({ entry, onChange, compact }: { entry: LogEntry; onCha
         {missingRule(e) && <span class="chip res-ko" data-testid="missing-rule">règle manquante</span>}
       </header>
 
-      <div class="chips" role="group" aria-label={`Cause pour ${refLabel(e.ref)}`}>
+      <div class="chips" role="group" aria-label={`Cause pour ${entryLabel(e)}`}>
         {CAUSES.map((c: Cause) => (
           <button
             key={c}

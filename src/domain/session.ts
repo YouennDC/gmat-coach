@@ -130,6 +130,8 @@ export interface SessionResult {
   genGroups?: RuleGroup[];
   /** Ajustements automatiques de niveau faits à la fin de la séance. */
   genAdjust?: GenAdjust[];
+  /** Questions douteuses exclues du score et des groupes (V2.1e). */
+  excluded?: number;
 }
 
 export interface GenAdjust {

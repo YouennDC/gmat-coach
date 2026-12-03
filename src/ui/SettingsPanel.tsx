@@ -5,6 +5,7 @@ import { formatFr, isLocalDate } from '../domain/dates';
 import { SECTIONS } from '../domain/mocks';
 import { defaultSettings, type Settings } from '../domain/settings';
 import { onDataChanged } from './platform';
+import { DRILL_LABEL, DRILL_MODULES } from '../gen/drill';
 
 const DAYS = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche'];
 
@@ -177,6 +178,25 @@ export function SettingsPanel() {
         })}
         {num('Séances consécutives pour monter', s.rules.levelUpSessions, (v) => ({ ...s, rules: { ...s.rules, levelUpSessions: v } }), { min: 1, max: 5, int: true })}
         {num('Questions minimum par séance', s.rules.minQuestionsForRule, (v) => ({ ...s, rules: { ...s.rules, minQuestionsForRule: v } }), { min: 1, max: 30, int: true })}
+      </div>
+
+      <h3>Niveaux des générateurs et de l’entraîneur</h3>
+      <p class="muted small">
+        Niveau courant de 1 à 5 : à reporter ici depuis l’entraîneur d’origine. Les générateurs suivent ensuite la règle 70/50 ; l’entraîneur, sa
+        propre règle (3 bonnes réponses dans le temps → +1, une erreur → −1).
+      </p>
+      <div class="grid-4">
+        {(['TA', 'GI', 'MSR'] as QType[]).map((k) =>
+          num(`${TYPES[k].label} (générateur)`, s.genLevels[k] ?? 1, (v) => ({ ...s, genLevels: { ...s.genLevels, [k]: v } }), { min: 1, max: 5, int: true, testid: `gen-level-${k}` }),
+        )}
+        {DRILL_MODULES.map((m) =>
+          num(DRILL_LABEL[m], s.drill.levels[m] ?? 1, (v) => ({ ...s, drill: { ...s.drill, levels: { ...s.drill.levels, [m]: v }, streaks: { ...s.drill.streaks, [m]: 0 } } }), {
+            min: 1,
+            max: 5,
+            int: true,
+            testid: `drill-level-${m}`,
+          }),
+        )}
       </div>
 
       <h3>Divers</h3>

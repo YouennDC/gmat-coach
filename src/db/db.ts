@@ -12,13 +12,16 @@ import type { Decision, Mock } from '../domain/mocks.ts';
 import { tombstoneOf, type BackupData, type Erasable, type Tombstone } from '../domain/backup.ts';
 import { uuid } from '../domain/session.ts';
 import { SPLIT_DUPLICATES, TYPES, rangeOf } from '../domain/books.ts';
+import type { DrillRecord } from '../domain/drills.ts';
+import type { Flag } from '../domain/flags.ts';
 import type { LocalDate } from '../domain/dates.ts';
 
 export const DB_NAME = 'gmat-coach';
 /** v1 (V1.1) : questions, meta, settings. v2 (V1.2) : plan. v3 (V1.3) : attempts, sessions.
  *  v4 (V1.4) : logEntries. v5 (V1.5) : mocks, decisions. v6 (V1.6) : tombstones.
- *  v7 (V2.1a) : VRv 239 / OG 741 séparées dans le pack déjà importé (aucun nouveau store). */
-export const DB_VERSION = 7;
+ *  v7 (V2.1a) : VRv 239 / OG 741 séparées dans le pack déjà importé (aucun nouveau store).
+ *  v8 (V2.1e) : drills (réponses de l'entraîneur), flags (questions douteuses). */
+export const DB_VERSION = 8;
 
 export interface DeviceInfo {
   key: 'device';
@@ -87,6 +90,15 @@ export interface CoachDB extends DBSchema {
     key: string;
     value: Tombstone;
   };
+  drills: {
+    key: string;
+    value: DrillRecord;
+    indexes: { 'by-date': string; 'by-module': string };
+  };
+  flags: {
+    key: string;
+    value: Flag;
+  };
 }
 
 export type Db = IDBPDatabase<CoachDB>;
@@ -133,7 +145,13 @@ export function openCoachDb(name: string = DB_NAME, version: number = DB_VERSION
         // corrigé sur place : pas besoin de le réimporter. Uniquement des opérations IndexedDB ici.
         void migrateSplitDuplicates(transaction);
       }
-      // if (oldVersion < 8) { … } : prochaines migrations ici.
+      if (oldVersion < 8 && version >= 8) {
+        const d = db.createObjectStore('drills', { keyPath: 'id' });
+        d.createIndex('by-date', 'localDate');
+        d.createIndex('by-module', 'module');
+        db.createObjectStore('flags', { keyPath: 'id' });
+      }
+      // if (oldVersion < 9) { … } : prochaines migrations ici.
     },
   });
 }
@@ -413,7 +431,7 @@ export async function eraseRecord(db: Db, store: Erasable, key: string, now: Dat
 // ---------------------------------------------------------------------------
 
 export async function readAllData(db: Db): Promise<BackupData> {
-  const [attempts, sessions, logEntries, mocks, decisions, plan, settings, tombstones] = await Promise.all([
+  const [attempts, sessions, logEntries, mocks, decisions, plan, settings, tombstones, drills, flags] = await Promise.all([
     db.getAll('attempts'),
     db.getAll('sessions'),
     db.getAll('logEntries'),
@@ -422,18 +440,23 @@ export async function readAllData(db: Db): Promise<BackupData> {
     db.get('plan', 'plan'),
     db.get('settings', 'settings'),
     db.getAll('tombstones'),
+    db.getAll('drills'),
+    db.getAll('flags'),
   ]);
-  return { attempts, sessions, logEntries, mocks, decisions, plan: plan ?? null, settings: settings ?? null, tombstones };
+  return { attempts, sessions, logEntries, mocks, decisions, plan: plan ?? null, settings: settings ?? null, tombstones, drills, flags };
 }
 
 /** Remplace les données personnelles par le résultat d'une fusion, en une seule transaction (le pack n'est pas touché). */
 export async function writeAllData(db: Db, data: BackupData): Promise<void> {
-  const stores = ['attempts', 'sessions', 'logEntries', 'mocks', 'decisions', 'plan', 'settings', 'tombstones'] as const;
+  const stores = ['attempts', 'sessions', 'logEntries', 'mocks', 'decisions', 'plan', 'settings', 'tombstones', 'drills', 'flags'] as const;
   const tx = db.transaction([...stores], 'readwrite');
-  for (const s of ['sessions', 'logEntries', 'mocks', 'decisions', 'tombstones'] as const) await tx.objectStore(s).clear();
-  // Tentatives : ajout seul, on n'efface jamais.
+  for (const s of ['sessions', 'logEntries', 'mocks', 'decisions', 'tombstones', 'flags'] as const) await tx.objectStore(s).clear();
+  // Tentatives et réponses de l'entraîneur : ajout seul, on n'efface jamais.
   const existing = new Set(await tx.objectStore('attempts').getAllKeys());
   for (const a of data.attempts) if (!existing.has(a.id)) await tx.objectStore('attempts').put(a);
+  const existingDrills = new Set(await tx.objectStore('drills').getAllKeys());
+  for (const x of data.drills) if (!existingDrills.has(x.id)) await tx.objectStore('drills').put(x);
+  for (const x of data.flags) await tx.objectStore('flags').put(x);
   for (const x of data.sessions) await tx.objectStore('sessions').put(x);
   for (const x of data.logEntries) await tx.objectStore('logEntries').put(x);
   for (const x of data.mocks) await tx.objectStore('mocks').put(x);
@@ -442,6 +465,38 @@ export async function writeAllData(db: Db, data: BackupData): Promise<void> {
   if (data.plan) await tx.objectStore('plan').put(data.plan);
   if (data.settings) await tx.objectStore('settings').put(data.settings);
   await tx.done;
+}
+
+// ---------------------------------------------------------------------------
+// Entraîneur et questions douteuses (V2.1e)
+// ---------------------------------------------------------------------------
+
+/** Ajout seul : une réponse de l'entraîneur n'est jamais réécrite. */
+export async function addDrill(db: Db, r: DrillRecord): Promise<void> {
+  await db.add('drills', r);
+}
+
+export function getDrills(db: Db): Promise<DrillRecord[]> {
+  return db.getAll('drills');
+}
+
+export function getFlags(db: Db): Promise<Flag[]> {
+  return db.getAll('flags');
+}
+
+/** Marquer (à nouveau) une question annule la trace d'effacement d'un « Retirer » précédent. */
+export async function putFlag(db: Db, f: Flag): Promise<void> {
+  const tx = db.transaction(['flags', 'tombstones'], 'readwrite');
+  await tx.objectStore('flags').put(f);
+  await tx.objectStore('tombstones').delete(`flags:${f.id}`);
+  await tx.done;
+}
+
+/** Ligne de carnet d'une tentative : marque ou démarque « douteuse ». */
+export async function setLogDoubtful(db: Db, attemptId: string, doubtful: boolean, now: Date = new Date()): Promise<void> {
+  const e = await db.getFromIndex('logEntries', 'by-attempt', attemptId);
+  if (!e || !!e.doubtful === doubtful) return;
+  await db.put('logEntries', { ...e, doubtful, updatedAt: now.toISOString() });
 }
 
 let shared: Promise<Db> | null = null;

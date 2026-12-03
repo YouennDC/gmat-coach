@@ -3,6 +3,7 @@ import { TABS, hashForTab, tabFromHash, type TabId } from '../domain/tabs';
 import { PackImport } from './PackImport';
 import { MocksPanel } from './MocksPanel';
 import { DataPanel } from './DataPanel';
+import { FlagsPanel } from './FlagsPanel';
 import { InstallCard } from './InstallCard';
 import { SettingsPanel } from './SettingsPanel';
 import { PlanPage } from './PlanPage';
@@ -59,6 +60,7 @@ export function App() {
           <>
             <InstallCard always />
             <MocksPanel />
+            <FlagsPanel />
             <DataPanel />
             <PackImport />
             <SettingsPanel />

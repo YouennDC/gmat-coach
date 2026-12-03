@@ -37,7 +37,8 @@ export async function startSession(opts: {
   review?: boolean;
 }): Promise<boolean> {
   // Garde-fou central : une question bloquée n'entre dans aucune séance (plan, composée, révision).
-  opts = { ...opts, refs: opts.refs.filter((r) => !isBlocked(r)) };
+  // Lignes de l'entraîneur (référence vide ou « gen:drill: ») : révision cochée à la main, jamais rejouée ici.
+  opts = { ...opts, refs: opts.refs.filter((r) => r && !r.startsWith('gen:drill:') && !isBlocked(r)) };
   if (!opts.refs.length) return false;
   const d = await db();
   const current = await getActiveSession(d);

@@ -4,6 +4,8 @@
 //  - Traces d'effacement : ce qui est effacé sur un appareil ne revient pas à l'import d'une
 //    sauvegarde de l'autre (sauf si l'élément a été modifié APRÈS l'effacement).
 
+import type { DrillRecord } from './drills.ts';
+import type { Flag } from './flags.ts';
 import type { LogEntry } from './log.ts';
 import type { Decision, Mock } from './mocks.ts';
 import { defaultPlanState, type PlanState } from './schedule.ts';
@@ -13,7 +15,7 @@ import { withDefaults, type Settings } from './settings.ts';
 export const BACKUP_FORMAT = 'gmat-coach-backup';
 export const BACKUP_VERSION = 1;
 
-export type Erasable = 'mocks' | 'decisions' | 'sessions' | 'logEntries';
+export type Erasable = 'mocks' | 'decisions' | 'sessions' | 'logEntries' | 'flags';
 
 export interface Tombstone {
   /** « mocks:<id> » */
@@ -32,6 +34,10 @@ export interface BackupData {
   plan: PlanState | null;
   settings: Settings | null;
   tombstones: Tombstone[];
+  /** Réponses de l'entraîneur (V2.1e) : ajout seul, union. */
+  drills: DrillRecord[];
+  /** Questions douteuses (V2.1e) : la plus récente l'emporte, « Retirer » laisse une trace. */
+  flags: Flag[];
 }
 
 export interface Backup {
@@ -53,7 +59,7 @@ export const tombstoneOf = (store: Erasable, key: string, deletedAt: string): To
 });
 
 export function emptyData(): BackupData {
-  return { attempts: [], sessions: [], logEntries: [], mocks: [], decisions: [], plan: null, settings: null, tombstones: [] };
+  return { attempts: [], sessions: [], logEntries: [], mocks: [], decisions: [], plan: null, settings: null, tombstones: [], drills: [], flags: [] };
 }
 
 export function buildBackup(data: BackupData, schemaVersion: number, deviceId: string, now: Date = new Date()): Backup {
@@ -70,6 +76,8 @@ export function buildBackup(data: BackupData, schemaVersion: number, deviceId: s
       mocks: data.mocks.length,
       décisions: data.decisions.length,
       effacements: data.tombstones.length,
+      entraîneur: data.drills.length,
+      douteuses: data.flags.length,
     },
     data,
   };
@@ -104,6 +112,8 @@ export function readBackup(raw: unknown, currentSchema: number): { ok: true; bac
       plan: d.plan ? { ...defaultPlanState(), ...d.plan } : null,
       settings: d.settings ? withDefaults(d.settings) : null,
       tombstones: arr(d.tombstones, 'tombstones'),
+      drills: arr(d.drills, 'drills'),
+      flags: arr(d.flags, 'flags'),
     };
     for (const [name, list] of Object.entries(data)) {
       if (Array.isArray(list) && list.some((x) => !x || typeof x !== 'object' || typeof (x as { id?: unknown }).id !== 'string')) {
@@ -155,6 +165,15 @@ export function mergeData(local: BackupData, incoming: BackupData): { data: Back
     }
   }
 
+  // Réponses de l'entraîneur : ajout seul, union par identifiant.
+  const drills = new Map(local.drills.map((x) => [x.id, x]));
+  for (const x of incoming.drills) {
+    if (!drills.has(x.id)) {
+      drills.set(x.id, x);
+      inc(report.added, 'entraîneur');
+    }
+  }
+
   const mergeStore = <T extends { id: string }>(store: Erasable, label: string, mine: T[], theirs: T[]): T[] => {
     const m = new Map(mine.map((x) => [x.id, x]));
     for (const x of theirs) {
@@ -200,6 +219,8 @@ export function mergeData(local: BackupData, incoming: BackupData): { data: Back
       plan: newer(local.plan, incoming.plan, 'plan'),
       settings: newer(local.settings, incoming.settings, 'réglages'),
       tombstones: [...tomb.values()],
+      drills: [...drills.values()],
+      flags: mergeStore('flags', 'douteuses', local.flags, incoming.flags),
     },
     report,
   };
@@ -214,5 +235,7 @@ export function countersOf(d: BackupData): Record<string, number> {
     carnet: d.logEntries.length,
     mocks: d.mocks.length,
     décisionsValidées: d.decisions.filter((x) => x.status === 'validated').length,
+    entraîneur: d.drills.length,
+    douteuses: d.flags.length,
   };
 }

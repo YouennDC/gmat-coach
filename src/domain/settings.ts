@@ -3,6 +3,8 @@
 
 import type { QType, Section } from './books.ts';
 import type { LocalDate } from './dates.ts';
+import { DRILL_MODULES, type DrillModule } from '../gen/drill.ts';
+import { defaultProgress, type DrillMode } from './drills.ts';
 
 export type DayKind = 'remote' | 'onsite' | 'weekend';
 
@@ -71,6 +73,14 @@ export interface Settings {
   genLevels: Partial<Record<QType, number>>;
   /** Derniers ajustements automatiques (pour « Annuler »). */
   genLevelLog: Array<{ at: string; type: QType; from: number; to: number; sessionId: string; undone?: boolean }>;
+  /** Entraîneur (V2.1e) : niveau et série de chaque module, modules cochés, mode, record de sprint. */
+  drill: {
+    levels: Record<DrillModule, number>;
+    streaks: Record<DrillModule, number>;
+    selected: DrillModule[];
+    mode: DrillMode;
+    bestSprint: number;
+  };
   lastExportAt: string | null;
   updatedAt: string;
 }
@@ -130,6 +140,7 @@ export function defaultSettings(now: Date = new Date()): Settings {
     schoolPriority: null,
     genLevels: { TA: 1, GI: 1, MSR: 1 },
     genLevelLog: [],
+    drill: { ...defaultProgress(), selected: [...DRILL_MODULES], mode: 'infinite', bestSprint: 0 },
     lastExportAt: null,
     updatedAt: now.toISOString(),
   };

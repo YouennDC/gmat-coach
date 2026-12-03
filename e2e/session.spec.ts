@@ -75,6 +75,9 @@ test('séance « CR OG 620–634 » chronométrée, corrigée en fin de séance'
   await expect(page.getByTestId('to-log').getByTestId('log-entry')).toHaveCount(5);
   await expect(page.getByTestId('rule')).toContainText('Critical Reasoning Easy : 67 %');
   await expect(page.getByTestId('detail').locator('tbody tr')).toHaveCount(15);
+  // Tableau de détail large : il défile dans son cadre, la page ne déborde jamais (sinon le téléphone dézoome).
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
 
   // Le plan voit la séance comme faite.
   await page.getByRole('button', { name: 'Retour' }).tap();
