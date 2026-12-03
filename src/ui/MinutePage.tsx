@@ -20,6 +20,10 @@ import {
   saveSettings,
 } from '../db/db';
 import { localDateOf, today as todayLocal } from '../domain/dates';
+import { getAttempts, questionInfo } from '../db/db';
+import { VARIANT_MODULES } from '../domain/learning';
+import { weakness } from '../domain/weakness';
+import type { DrillModule } from '../gen/drill';
 import { applyAnswer, type DrillRecord } from '../domain/drills';
 import { excludedIds } from '../domain/flags';
 import { reviewCard, ruleCards, type RuleCard } from '../domain/learning';
@@ -55,6 +59,8 @@ type Item =
   | { kind: 'gen'; ref: string; q: GeneratedQuestion };
 
 interface Ctx {
+  /** Notion à renforcer (V2.3) quand l'entraîneur ou un générateur la couvre : visée en priorité. */
+  target: { label: string; modules: DrillModule[] | null; gen: 'TA' | 'GI' | null } | null;
   settings: Settings;
   cards: RuleCard[];
   drills: DrillRecord[];
@@ -113,14 +119,25 @@ export function MinutePage() {
         const card = c.cards[0]!;
         it = { kind: 'card', ref: card.card.id, card };
       } else if (kind === 'gen') {
-        const type = focus.current === 'ta' ? 'TA' : st.nextGen;
+        const type = focus.current === 'ta' ? 'TA' : (c.target?.gen ?? st.nextGen);
         const q = generate(type, c.settings.genLevels[type] ?? 1, freshSeed());
         it = { kind: 'gen', ref: q.id, q };
         if (focus.current === 'ta') focus.current = null; // « Une TA » : une seule, puis l'ordre habituel
       } else {
-        const w = weakestModule(c.drills, c.excluded, today, c.settings.drill.selected, st.rotation);
+        // Notion à renforcer couverte par l'entraîneur : ses modules d'abord ; sinon le module le plus faible.
+        const pool = c.target?.modules ?? c.settings.drill.selected;
+        const w = weakestModule(c.drills, c.excluded, today, pool, st.rotation);
         const q = generateDrill(w.module, c.settings.drill.levels[w.module] ?? 1, freshSeed())!;
-        it = { kind: 'drill', ref: q.id, q, why: w.why === 'weak' ? `${DRILL_LABEL[w.module]} · module le plus faible (${Math.round((w.rate ?? 0) * 100)} % d’erreurs)` : `${DRILL_LABEL[w.module]} · rotation` };
+        it = {
+          kind: 'drill',
+          ref: q.id,
+          q,
+          why: c.target?.modules
+            ? `${DRILL_LABEL[w.module]} · notion à renforcer : ${c.target.label}`
+            : w.why === 'weak'
+              ? `${DRILL_LABEL[w.module]} · module le plus faible (${Math.round((w.rate ?? 0) * 100)} % d’erreurs)`
+              : `${DRILL_LABEL[w.module]} · rotation`,
+        };
         if (w.why === 'rotation') st = { ...st, rotation: st.rotation + 1 };
       }
       t0.current = performance.now();
@@ -139,7 +156,7 @@ export function MinutePage() {
 
   const load = async (resume: boolean) => {
     const d = await db();
-    const [settings, entries, cards, drills, flags, minutes, state] = await Promise.all([
+    const [settings, entries, cards, drills, flags, minutes, state, attempts, info] = await Promise.all([
       getSettings(d),
       getLogEntries(d),
       getCards(d),
@@ -147,9 +164,18 @@ export function MinutePage() {
       getFlags(d),
       getMinutes(d),
       getMinuteState(d),
+      getAttempts(d),
+      questionInfo(d),
     ]);
     const today = todayLocal(new Date(), settings.timeZone);
-    const c: Ctx = { settings, cards: ruleCards(entries, cards, today).due, drills, excluded: excludedIds(flags), totals: minuteTotals(minutes, today), state };
+    const excluded = excludedIds(flags);
+    // Notion la plus faible (V2.3) : visée si un module de l'entraîneur ou un générateur TA / GI la couvre.
+    const u = weakness(attempts, excluded, info, today, settings.reco).weak[0];
+    // Les modules de la notion sont visés même s'ils ne sont pas cochés dans l'entraîneur (c'est le renfort).
+    const mods = u && u.level !== 'generated' ? (VARIANT_MODULES[u.family] ?? null) : null;
+    const gen = u?.level === 'generated' && (u.family === 'TA' || u.family === 'GI') ? (u.family as 'TA' | 'GI') : null;
+    const target = u && (mods?.length || gen) ? { label: u.label, modules: mods?.length ? mods : null, gen } : null;
+    const c: Ctx = { target, settings, cards: ruleCards(entries, cards, today).due, drills, excluded, totals: minuteTotals(minutes, today), state };
     await pick(c, resume);
   };
 

@@ -219,6 +219,32 @@ export function SettingsPanel() {
         {num('Transfert de part du temps', t.shareShift, (v) => ({ ...s, thresholds: { ...t, shareShift: v } }), { min: 0, max: 50, scale: 100, unit: 'points de %' })}
       </div>
 
+      <h3>Moteur de recommandation (hypothèses)</h3>
+      <p class="muted small">
+        Faiblesse = taux d’erreur pondéré par l’ancienneté (demi-vie), sur la notion d’index dès le minimum de tentatives, sinon la famille. Renfort
+        sur ton temps libre, jamais sur le plan.
+      </p>
+      <div class="grid-4">
+        {(() => {
+          const r = s.reco;
+          const set = (patch: Partial<typeof r>) => ({ ...s, reco: { ...r, ...patch } });
+          return (
+            <>
+              {num('Demi-vie', r.halfLifeDays, (v) => set({ halfLifeDays: v }), { min: 1, max: 90, int: true, unit: 'jours', testid: 'reco-halflife' })}
+              {num('« Juste au hasard » compte', r.guessWeight, (v) => set({ guessWeight: v }), { min: 0, max: 1, unit: 'erreur' })}
+              {num('« Juste mais lent » compte', r.slowWeight, (v) => set({ slowWeight: v }), { min: 0, max: 1, unit: 'erreur' })}
+              {num('Pénalité au-delà de', r.slowFactor, (v) => set({ slowFactor: v }), { min: 1, max: 5, unit: '× la cible' })}
+              {num('Pénalité de lenteur', r.slowPenalty, (v) => set({ slowPenalty: v }), { min: 0, max: 1, unit: 'erreur' })}
+              {num('Tentatives minimum', r.minAttempts, (v) => set({ minAttempts: v }), { min: 1, max: 50, int: true })}
+              {num('Faible à partir de', r.threshold, (v) => set({ threshold: v }), { min: 1, max: 100, scale: 100, unit: '%', testid: 'reco-threshold' })}
+              {num('Ou au-dessus de ma moyenne de', r.aboveAverage, (v) => set({ aboveAverage: v }), { min: 1, max: 100, scale: 100, unit: 'points' })}
+              {num('Renfort : part max. de la séance', r.renfortShare, (v) => set({ renfortShare: v }), { min: 1, max: 100, scale: 100, unit: '%' })}
+              {num('Renfort minimum', r.minRenfortMinutes, (v) => set({ minRenfortMinutes: v }), { min: 1, max: 60, int: true, unit: 'min' })}
+            </>
+          );
+        })()}
+      </div>
+
       <h3>Règle 70/50</h3>
       <div class="grid-4">
         {num('Niveau suivant dès', s.rules.levelUp, (v) => ({ ...s, rules: { ...s.rules, levelUp: v } }), {

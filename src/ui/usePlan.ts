@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useState } from 'preact/hooks';
 import { db, doneMap, getAttempts, getCatalog, getLogEntries, getPlanState, getSettings, savePlanState, syncLogDb } from '../db/db';
 import { dueReviews, reviewDaysFrom, type DueReview } from '../domain/log';
-import { getDecisions, getMocks } from '../db/db';
+import { getDecisions, getFlags, getMocks, questionInfo } from '../db/db';
+import { excludedIds } from '../domain/flags';
+import { weakFamiliesOf, weakness, weakestType, type NotionInfo, type Weakness } from '../domain/weakness';
+import type { Attempt } from '../domain/session';
 import { latestMock, strongestWeakest, type Decision } from '../domain/mocks';
 import { today as todayLocal } from '../domain/dates';
 import { buildPlan, type PlanContext, type PlanResult, type PlanState } from '../domain/schedule';
@@ -13,6 +16,8 @@ export interface PlanData {
   due: DueReview[];
   /** Décisions de mock en attente de validation. */
   pendingDecisions: Decision[];
+  /** Moteur de recommandation (V2.3) : faiblesses, et ce qu'il faut pour composer un renfort. */
+  reco: { weakness: Weakness; infoOf: (ref: string) => NotionInfo | undefined; attempts: Attempt[]; excluded: Set<string> };
 }
 
 /** Charge réglages, catalogue et état du plan, puis calcule le plan du jour. */
@@ -24,7 +29,7 @@ export function usePlan() {
     try {
       const d = await db();
       await syncLogDb(d, await getSettings(d));
-      const [settings, catalog, state, attempts, entries, mocks, decisions] = await Promise.all([
+      const [settings, catalog, state, attempts, entries, mocks, decisions, flags, info] = await Promise.all([
         getSettings(d),
         getCatalog(d),
         getPlanState(d),
@@ -32,11 +37,19 @@ export function usePlan() {
         getLogEntries(d),
         getMocks(d),
         getDecisions(d),
+        getFlags(d),
+        questionInfo(d),
       ]);
       const last = latestMock(mocks);
       const sw = last ? strongestWeakest(last) : null;
+      // Moteur de recommandation (V2.3) : familles faibles (S3, coupe n° 1) et type le plus faible (S7-A).
+      const today = todayLocal(new Date(), settings.timeZone);
+      const excluded = excludedIds(flags);
+      const w = weakness(attempts, excluded, info, today, settings.reco);
       const ctx: PlanContext = {
-        today: todayLocal(new Date(), settings.timeZone),
+        weakFamilies: weakFamiliesOf(w),
+        weakestType: weakestType(attempts, excluded, today, settings.reco)?.type ?? null,
+        today,
         settings,
         catalog,
         state,
@@ -50,6 +63,7 @@ export function usePlan() {
         plan: buildPlan(ctx),
         due: dueReviews(entries, ctx.today, settings),
         pendingDecisions: decisions.filter((x) => x.status === 'pending'),
+        reco: { weakness: w, infoOf: info, attempts, excluded },
       });
       setError(null);
     } catch (e) {

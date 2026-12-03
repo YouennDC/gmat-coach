@@ -28,6 +28,8 @@ import type { Settings } from '../domain/settings';
 import { DRILL_LABEL, DRILL_MODULES, fmt, generateDrill, isRight, parseAnswer, plainText, regenerateDrill, type DrillModule, type DrillQuestion } from '../gen/drill';
 import { freshSeed } from '../gen/rng';
 import { flagDrill } from './flagActions';
+import { generateDrillForOps } from '../gen/variants';
+import type { DrillSpec } from '../gen/drill';
 import { useWakeLock } from './useWakeLock';
 
 /** Énoncé avec exposants : « 2^{5} » → 2<sup>5</sup>. */
@@ -46,6 +48,13 @@ export function MathText({ text }: { text: string }) {
 function forcedModules(): DrillModule[] | null {
   const m = /[?&]modules=([a-z,]+)/.exec(location.hash);
   const list = (m?.[1] ?? '').split(',').filter((x): x is DrillModule => (DRILL_MODULES as string[]).includes(x));
+  return list.length ? list : null;
+}
+
+/** Variantes par piège (V2.3) : sous-types imposés (#/seance/entraineur?modules=pct,frac&ops=change,reverse). */
+function forcedOps(): Array<DrillSpec['op']> | null {
+  const m = /[?&]ops=([a-z,-]+)/.exec(location.hash);
+  const list = (m?.[1] ?? '').split(',').filter(Boolean) as Array<DrillSpec['op']>;
   return list.length ? list : null;
 }
 
@@ -87,6 +96,7 @@ export function DrillPage({ onExit }: { onExit: () => void }) {
   const ending = useRef(false);
   /** « Refaire » (V2.2a) : modules imposés par le lien (#/seance/entraineur?modules=pct,frac), sans toucher aux réglages. */
   const [forced] = useState(forcedModules);
+  const [ops] = useState(forcedOps);
   useWakeLock(!!run);
 
   const load = async () => {
@@ -127,7 +137,18 @@ export function DrillPage({ onExit }: { onExit: () => void }) {
     const due = dueRetry(r.retries, count, forced ?? s.drill.selected);
     if (due) return { cur: { q: regenerateDrill(due.retry.ref), retry: true, t0: performance.now() }, retries: due.rest, count };
     const m = chooseModule(forced ?? s.drill.selected, (x) => accuracyOf(kept, x), Math.random());
-    const q = generateDrill(m, s.drill.levels[m] ?? 1, freshSeed())!;
+    let q = generateDrill(m, s.drill.levels[m] ?? 1, freshSeed())!;
+    if (ops) {
+      // Piège ciblé : un sous-type imposé, dans le module tiré, sinon dans un autre module imposé qui l'a.
+      const order = [m, ...(forced ?? s.drill.selected).filter((x) => x !== m)];
+      for (const mod of order) {
+        const v = generateDrillForOps(mod, s.drill.levels[mod] ?? 1, ops, 200);
+        if (v) {
+          q = v;
+          break;
+        }
+      }
+    }
     return { cur: { q, retry: false, t0: performance.now() }, retries: r.retries, count };
   };
 
@@ -411,7 +432,8 @@ export function DrillPage({ onExit }: { onExit: () => void }) {
         <h2>Calcul mental (entraîneur)</h2>
         {forced && (
           <p class="small notice" data-testid="drill-forced">
-            Variantes : {forced.map((m) => DRILL_LABEL[m]).join(' + ')} seulement, pour cette séance (tes modules cochés ne changent pas).{' '}
+            Variantes : {forced.map((m) => DRILL_LABEL[m]).join(' + ')} seulement{ops ? ` (piège ciblé : ${ops.join(', ')})` : ''}, pour cette séance (tes modules cochés ne
+            changent pas).{' '}
             <a href="#/seance/entraineur">Tous mes modules</a>
           </p>
         )}

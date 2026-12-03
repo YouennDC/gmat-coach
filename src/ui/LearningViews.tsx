@@ -22,7 +22,10 @@ import {
   type ErrorType,
   type RuleCard,
 } from '../domain/learning';
-import { entryLabel, type LogEntry } from '../domain/log';
+import { TRAPS, entryLabel, type LogEntry, type Trap } from '../domain/log';
+import { regenerate, type GeneratedQuestion } from '../gen/index';
+import { NAMED_ERRORS, type NamedError } from '../gen/types';
+import { TRAP_VARIANTS, chosenErrors, generateWithTrap } from '../gen/variants';
 import type { Attempt } from '../domain/session';
 import type { Settings } from '../domain/settings';
 import { DRILL_LABEL, type DrillModule } from '../gen/drill';
@@ -374,7 +377,86 @@ export function RedoTab(props: { entries: LogEntry[]; attempts: Attempt[]; exclu
           {officialFamilies.size + genTypes.size === 0 && <p class="muted small">Pas encore d’erreur sur une notion calculable.</p>}
         </div>
       </section>
+      <TrapVariants entries={props.entries} attempts={props.attempts} excluded={props.excluded} />
     </div>
+  );
+}
+
+/**
+ * Variantes qui ciblent le piège précis (V2.3) : erreurs nommées de mes questions générées ratées, et pièges
+ * étiquetés dans le carnet. La variante est tirée jusqu'à contenir ce piège ; son identifiant suffit à la rejouer.
+ */
+function TrapVariants(props: { entries: LogEntry[]; attempts: Attempt[]; excluded: Set<string> }) {
+  const [msg, setMsg] = useState<string | null>(null);
+  // Erreurs nommées des questions générées ratées (le piège exact dans lequel je suis tombé).
+  const gen = new Map<string, { type: GenType; err: NamedError; n: number; level: number }>();
+  for (const a of props.attempts) {
+    if (!(a.source === 'generated' || a.ref.startsWith('gen:')) || a.correct || props.excluded.has(a.id)) continue;
+    let q: GeneratedQuestion;
+    try {
+      q = regenerate(a.ref);
+    } catch {
+      continue;
+    }
+    for (const err of chosenErrors(q, a.response)) {
+      const k = `${q.kind}|${err}`;
+      const cur = gen.get(k);
+      gen.set(k, { type: q.kind, err, n: (cur?.n ?? 0) + 1, level: Math.max(cur?.level ?? 1, q.level) });
+    }
+  }
+  // Pièges étiquetés dans le carnet.
+  const traps = new Map<Trap, number>();
+  for (const e of props.entries) if (!e.doubtful && e.trap) traps.set(e.trap, (traps.get(e.trap) ?? 0) + 1);
+  if (!gen.size && !traps.size) return null;
+  const launch = async (type: GenType, level: number, wanted: NamedError[], label: string) => {
+    for (const t of wanted) {
+      const refs = generateWithTrap(type, level, t);
+      if (refs.length) return void startSession({ refs, label: `Variante : ${label}` });
+    }
+    setMsg(`Aucune question avec ce piège en ${400} essais : réessaie, ou baisse le niveau.`);
+  };
+  return (
+    <section class="card" data-testid="trap-variants">
+      <h2>Variantes par piège</h2>
+      <p class="small muted">Une nouvelle question qui contient le piège précis où tu es tombé (même générateur, même niveau).</p>
+      <ul class="review-list">
+        {[...gen.values()]
+          .sort((a, b) => b.n - a.n)
+          .map((g) => (
+            <li key={`${g.type}|${g.err}`} class="doubt-row">
+              <span class="small">
+                <strong>{TYPES[g.type as QType].label}</strong> · {NAMED_ERRORS[g.err]} ({g.n})
+              </span>
+              <button class="btn" data-testid="trap-variant-gen" onClick={() => void launch(g.type, g.level, [g.err], `${TYPES[g.type as QType].label} — ${g.err}`)}>
+                Variante
+              </button>
+            </li>
+          ))}
+        {[...traps.entries()]
+          .sort((a, b) => b[1] - a[1])
+          .map(([trap, n]) => {
+            const v = TRAP_VARIANTS[trap];
+            return (
+              <li key={trap} class="doubt-row">
+                <span class="small">
+                  <strong>{TRAPS[trap]}</strong> ({n}){v.kind === 'none' ? ` · ${v.reason}` : ` · ${v.label}`}
+                </span>
+                {v.kind === 'drill' && (
+                  <a class="btn" data-testid="trap-variant-drill" href={`#/seance/entraineur?modules=${v.modules.join(',')}&ops=${v.ops.join(',')}`}>
+                    Variante
+                  </a>
+                )}
+                {v.kind === 'gen' && (
+                  <button class="btn" onClick={() => void launch(v.type, v.minLevel, v.traps, TRAPS[trap])}>
+                    Variante
+                  </button>
+                )}
+              </li>
+            );
+          })}
+      </ul>
+      {msg && <p class="small notice">{msg}</p>}
+    </section>
   );
 }
 

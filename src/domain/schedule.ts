@@ -5,6 +5,7 @@
 import { BLOCKED, DUPLICATES, TYPES, rangeOf, refId, type BookId, type Diff, type QType, type Section } from './books.ts';
 import { addDays, compareLocal, daysBetween, isoWeekday, type LocalDate } from './dates.ts';
 import {
+  GEN_DI_TYPES,
   PLAN_START,
   itemsFor,
   weeksFor,
@@ -90,6 +91,8 @@ export interface PlanContext {
   weakestSection?: Section | null;
   /** Familles faibles (moteur V2) ; vide = aucune établie. */
   weakFamilies?: Set<string>;
+  /** Type officiel le plus faible (moteur V2.3) ; null = données insuffisantes. */
+  weakestType?: QType | null;
   /** Jours où des révisions J+3/J+10 sont dues (15 min réservées les jours de télétravail). */
   reviewDays?: Set<LocalDate>;
 }
@@ -241,19 +244,31 @@ const SECTION_TYPES: Record<Section, QType[]> = { Quant: ['PS'], Verbal: ['CR', 
  *  - S11-B « Hard Reviews de la section la plus faible » : QRv Hard (Quant), VRv Hard (Verbal) ;
  *    Data Insights n'a pas de Reviews : OG Hard DS/TPA (hypothèse, à valider).
  */
-function concreteFilter(f: NonNullable<PlanItem['filter']>, weakest: Section | null | undefined) {
+function concreteFilter(f: NonNullable<PlanItem['filter']>, weakest: Section | null | undefined, eng: Engine) {
+  // Moteur de recommandation (V2.3) : familles faibles (S3) et type le plus faible (S7-A).
+  if (f.dynamic === 'weak-families')
+    return eng.weakFamilies?.size
+      ? { books: f.books, types: [f.type ?? 'PS'] as QType[], diff: (f.diff ?? 'E') as Diff, families: eng.weakFamilies, parity: f.parity, from: f.from, to: f.to }
+      : null;
+  if (f.dynamic === 'weakest-type') return eng.weakestType ? { books: ['og'] as BookId[], types: [eng.weakestType], diff: (f.diff ?? 'H') as Diff } : null;
   if (!weakest) return null;
   if (f.dynamic === 'weakest-section') return { books: ['og'] as BookId[], types: SECTION_TYPES[weakest], diff: 'M' as Diff };
   if (f.dynamic === 'weakest-section-hard-reviews') {
     if (weakest === 'Quant') return { books: ['qr'] as BookId[], types: ['PS'] as QType[], diff: 'H' as Diff };
     if (weakest === 'Verbal') return { books: ['vr'] as BookId[], types: ['CR', 'RC'] as QType[], diff: 'H' as Diff };
-    return { books: ['og'] as BookId[], types: ['DS', 'TPA'] as QType[], diff: 'H' as Diff };
+    return null; // Data Insights : questions générées (voir resolveItems)
   }
   return null;
 }
 
+/** Données du moteur de recommandation utilisées par le plan (V2.3). */
+export interface Engine {
+  weakFamilies?: Set<string>;
+  weakestType?: QType | null;
+}
+
 /** Résout chaque élément en questions, dans l'ordre du plan, sans jamais prévoir deux fois la même. */
-export function resolveItems(items: PlanItem[], catalog: CatalogQ[] | null, weakest?: Section | null): Resolved[] {
+export function resolveItems(items: PlanItem[], catalog: CatalogQ[] | null, weakest?: Section | null, eng: Engine = {}): Resolved[] {
   const assigned = new Set<string>();
   const byRef = new Map<string, { q: CatalogQ; r: CatalogQ['refs'][number] }>();
   const passageMembers = new Map<string, string[]>();
@@ -318,14 +333,26 @@ export function resolveItems(items: PlanItem[], catalog: CatalogQ[] | null, weak
       }
       return { item, all: out };
     }
-    const conc = item.kind === 'filter' && item.filter?.dynamic && catalog ? concreteFilter(item.filter, weakest) : null;
+    // S11-B, section la plus faible = Data Insights : d'abord des questions générées (TA, GI, MSR ;
+    // TPA n'a pas de générateur tant que 2.1c est reportée). Décision du plan V2, moteur V2.3.
+    if (item.kind === 'filter' && item.filter?.dynamic === 'weakest-section-hard-reviews' && weakest === 'DI') {
+      const gen: PlanItem = { ...item, kind: 'generated', gen: { types: GEN_DI_TYPES, count: item.filter.count }, note: 'Data Insights, section la plus faible : questions générées TA, GI et MSR (les livres n’ont pas de Reviews DI).' };
+      return { item: gen, all: null };
+    }
+    const conc = item.kind === 'filter' && item.filter?.dynamic && catalog ? concreteFilter(item.filter, weakest, eng) : null;
     if (conc && item.filter) {
       const out: string[] = [];
+      const extra = conc as { families?: Set<string>; parity?: 'odd' | 'even'; from?: number; to?: number };
       for (const q of catalog!) {
         if (out.length >= item.filter.count) break;
         if (!conc.types.includes(q.type) || q.diff !== conc.diff) continue;
         const r = q.refs.find((x) => conc.books.includes(x.book));
         if (!r || assigned.has(canonical(r.ref))) continue;
+        if (extra.families && !extra.families.has(r.family)) continue;
+        if (extra.parity === 'odd' && r.n % 2 === 0) continue;
+        if (extra.parity === 'even' && r.n % 2 === 1) continue;
+        if (extra.from && r.n < extra.from) continue;
+        if (extra.to && r.n > extra.to) continue;
         // RC : le passage entier.
         if (r.passage) for (const m of passageMembers.get(r.passage) ?? [r.ref]) take(m, out);
         else take(r.ref, out);
@@ -640,7 +667,7 @@ export function buildPlan(ctx: PlanContext): PlanResult {
     let k = 0;
     items = items.map((i) => (i.week === 'S7-B' && i.kind === 'range' ? sorted[k++]! : i));
   }
-  const resolved = resolveItems(items, ctx.catalog, ctx.weakestSection);
+  const resolved = resolveItems(items, ctx.catalog, ctx.weakestSection, { weakFamilies: ctx.weakFamilies, weakestType: ctx.weakestType });
 
   const cut = new Set(state.cutRefs);
   const reserve = new Set(state.reserveRefs ?? []);

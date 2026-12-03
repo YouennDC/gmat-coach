@@ -5,6 +5,7 @@ import type { QType, Section } from './books.ts';
 import type { LocalDate } from './dates.ts';
 import { DRILL_MODULES, type DrillModule } from '../gen/drill.ts';
 import { defaultProgress, type DrillMode } from './drills.ts';
+import type { RecoSettings } from './weakness.ts';
 
 export type DayKind = 'remote' | 'onsite' | 'weekend';
 
@@ -85,6 +86,8 @@ export interface Settings {
   cardIntervals: number[];
   /** Badge sur l'icône (V2.2b, iPad) : nombre de cartes « Mes règles » dues. Désactivé par défaut. */
   badge: boolean;
+  /** Moteur de recommandation (V2.3) : hypothèses réglables. */
+  reco: RecoSettings;
   lastExportAt: string | null;
   updatedAt: string;
 }
@@ -147,6 +150,19 @@ export function defaultSettings(now: Date = new Date()): Settings {
     drill: { ...defaultProgress(), selected: [...DRILL_MODULES], mode: 'infinite', bestSprint: 0 },
     cardIntervals: [1, 3, 7, 14, 30],
     badge: false,
+    // Mêmes valeurs que DEFAULT_RECO (domain/weakness.ts), vérifiées par un test.
+    reco: {
+      halfLifeDays: 14,
+      guessWeight: 0.75,
+      slowWeight: 0.5,
+      slowFactor: 1.4,
+      slowPenalty: 0.25,
+      minAttempts: 5,
+      threshold: 0.4,
+      aboveAverage: 0.1,
+      renfortShare: 0.3,
+      minRenfortMinutes: 5,
+    },
     lastExportAt: null,
     updatedAt: now.toISOString(),
   };

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
-import { db, getActiveSession, getCards, getDrills, getFlags, getLogEntries, getMinutes } from '../db/db';
+import { db, getActiveSession, getCards, getDoneSessions, getDrills, getFlags, getLogEntries, getMinutes, getSettings } from '../db/db';
+import { today as todayLocal } from '../domain/dates';
 import { minuteTotals, minutesLabel, type MinuteRecord } from '../domain/minute';
 import { isoWeekday } from '../domain/dates';
 import type { DrillRecord } from '../domain/drills';
@@ -10,7 +11,7 @@ import { WeeklyReviewCard } from './LearningViews';
 import type { SessionRecord } from '../domain/session';
 import { formatFr } from '../domain/dates';
 import { decideCuts, markItemDone, parseRef, type CutProposal } from '../domain/schedule';
-import { buildToday, hm, type TodayItem } from '../domain/today';
+import { buildToday, hm, withRecommendations, type TodayItem } from '../domain/today';
 import { refLabel } from '../domain/books';
 import { usePlan } from './usePlan';
 import { resumeSession, startGeneratedSession, startSession } from './sessionActions';
@@ -25,13 +26,23 @@ export function TodayPage() {
   const { data, error, update } = usePlan();
   const [active, setActive] = useState<SessionRecord | undefined>(undefined);
   // Apprentissage (V2.2a) : cartes « Mes règles » dues, revue du dimanche.
-  const [learn, setLearn] = useState<{ entries: LogEntry[]; cards: Card[]; drills: DrillRecord[]; excluded: Set<string>; minutes: MinuteRecord[] } | null>(null);
+  const [learn, setLearn] = useState<{
+    entries: LogEntry[];
+    cards: Card[];
+    drills: DrillRecord[];
+    excluded: Set<string>;
+    minutes: MinuteRecord[];
+    renfortDone: boolean;
+  } | null>(null);
   useEffect(() => {
     void db().then(getActiveSession).then(setActive);
     void (async () => {
       const d = await db();
-      const [entries, cards, drills, flags, minutes] = await Promise.all([getLogEntries(d), getCards(d), getDrills(d), getFlags(d), getMinutes(d)]);
-      setLearn({ entries, cards, drills, excluded: excludedIds(flags), minutes });
+      const [entries, cards, drills, flags, minutes, done] = await Promise.all([getLogEntries(d), getCards(d), getDrills(d), getFlags(d), getMinutes(d), getDoneSessions(d)]);
+      const today = todayLocal(new Date(), (await getSettings(d)).timeZone);
+      // Renfort du jour fait : une séance « Renfort : … » terminée aujourd'hui.
+      const renfortDone = done.some((s) => s.localDate === today && s.label.startsWith('Renfort'));
+      setLearn({ entries, cards, drills, excluded: excludedIds(flags), minutes, renfortDone });
     })();
   }, []);
   if (error) return <p class="report ko">Erreur de lecture des données : {error}</p>;
@@ -41,7 +52,17 @@ export function TodayPage() {
   // Rappel d'export : s'il y a des données et que le dernier export date de plus de N jours (ou jamais).
   const last = ctx.settings.lastExportAt ? localDateOf(new Date(ctx.settings.lastExportAt), ctx.settings.timeZone) : null;
   const exportLate = ctx.done.size > 0 && (!last || daysBetween(last, ctx.today) > ctx.settings.exportReminderDays);
-  const view = buildToday(plan, ctx, due);
+  // Renfort et calcul mental (V2.3), sur le temps libre du jour.
+  const view = withRecommendations(buildToday(plan, ctx, due), {
+    weakness: data.reco.weakness,
+    catalog: ctx.catalog,
+    infoOf: data.reco.infoOf,
+    done: new Set(ctx.done.keys()),
+    targetSec: (t) => ctx.settings.targetSec[t],
+    settings: ctx.settings.reco,
+    renfortDone: learn?.renfortDone ?? false,
+    calcSeconds: (learn?.drills ?? []).filter((r) => r.localDate === ctx.today).reduce((t, r) => t + r.seconds, 0),
+  });
   const now = new Date();
 
   return (
@@ -142,6 +163,15 @@ export function TodayPage() {
               onStart={
                 it.kind === 'reviews' && it.reviews?.fit.length
                   ? () => void startSession({ refs: [...new Set(it.reviews!.fit.map((d) => d.entry.ref))], label: 'Révisions J+3 / J+10', review: true })
+                  : it.kind === 'renfort' && it.renfort && !it.done
+                  ? () => {
+                      const r = it.renfort!;
+                      if (r.gen) void startGeneratedSession({ types: [r.gen.type as GenType], count: r.gen.count, label: `Renfort : ${r.unit.label}` });
+                      else if (r.drillModules) location.hash = `#/seance/entraineur?modules=${r.drillModules.join(',')}`;
+                      else void startSession({ refs: r.refs, label: `Renfort : ${r.unit.label}` });
+                    }
+                  : it.kind === 'calc' && !it.done
+                  ? () => (location.hash = '#/minute/calc')
                   : it.session?.gen && !it.done
                   ? () =>
                       void startGeneratedSession({
@@ -189,7 +219,7 @@ function TodoRow({ item, onDone, onStart }: { item: TodayItem; onDone?: (done: b
       </li>
     );
   }
-  const tag = { reviews: 'Révisions', milestone: 'Jalon', catchup: 'Rattrapage', session: 'Séance', free: 'Temps libre', info: '' }[item.kind];
+  const tag = { reviews: 'Révisions', milestone: 'Jalon', catchup: 'Rattrapage', session: 'Séance', renfort: 'Renfort', calc: 'Calcul mental', free: 'Temps libre', info: '' }[item.kind];
   return (
     <li class={`todo-item ${item.done ? 'done' : ''}`} data-kind={item.kind}>
       <div class="todo-head">

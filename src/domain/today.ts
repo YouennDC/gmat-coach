@@ -1,14 +1,16 @@
 // « Aujourd'hui » : ce qu'il faut faire maintenant, dans l'ordre, avec le pourquoi.
-// Priorité (CLAUDE.md) : révisions dues → jalon du jour → séance du plan.
-// Le renfort sur notion faible et le calcul mental arrivent en V2.
+// Priorité (CLAUDE.md) : révisions dues → jalon du jour → séance du plan → renfort sur la notion la plus
+// faible (V2.3, sur le temps libre, ≤ 30 % de la séance) → 5–10 min de calcul mental les jours de télétravail.
 
-import { BOOKS, TYPES } from './books.ts';
+import { BOOKS, TYPES, type QType } from './books.ts';
+import { planRenfort, renfortMinutes, type NotionInfo, type Renfort, type RecoSettings, type Weakness } from './weakness.ts';
+import { canonical, type CatalogQ } from './schedule.ts';
 import { compareLocal, daysBetween, formatFr, isoWeekday, type LocalDate } from './dates.ts';
 import { weeksFor, SCENARIO_LABEL, type Timed } from './plan.ts';
 import { REVIEW_RESERVE_MIN, planCapacity, parseRef, proposeCuts, type CutProposal, type PlanContext, type PlanResult, type PlannedSession } from './schedule.ts';
 import { fitReviews, type DueReview } from './log.ts';
 
-export type TodayKind = 'reviews' | 'milestone' | 'catchup' | 'session' | 'free' | 'info';
+export type TodayKind = 'reviews' | 'milestone' | 'catchup' | 'session' | 'renfort' | 'calc' | 'free' | 'info';
 
 export interface TodayItem {
   key: string;
@@ -21,6 +23,8 @@ export interface TodayItem {
   session?: PlannedSession;
   /** Révisions : ce qui tient aujourd'hui et ce qui est reporté. */
   reviews?: { fit: DueReview[]; carried: DueReview[]; budget: number };
+  /** Renfort (V2.3) sur la notion la plus faible. */
+  renfort?: Renfort;
   /** Peut être coché « Fait » à la main (cours, analyse, jalon, relecture). */
   manualDone: boolean;
   done: boolean;
@@ -265,6 +269,77 @@ export function buildToday(plan: PlanResult, ctx: PlanContext, due: DueReview[] 
     proposal,
     notices,
   };
+}
+
+/** Calcul mental (V2.3) : 5 à 10 min les jours de télétravail ; fait dès 5 min de calcul ce jour-là. */
+export const CALC_MIN = 5;
+export const CALC_MAX = 10;
+
+/**
+ * Ajoute le renfort et le calcul mental à la vue du jour, pris sur le temps libre (élément « free »), jamais
+ * sur la séance du plan. Pur : testé.
+ */
+export function withRecommendations(
+  view: TodayView,
+  reco: {
+    weakness: Weakness;
+    catalog: CatalogQ[] | null;
+    infoOf: (ref: string) => NotionInfo | undefined;
+    done: Set<string>;
+    targetSec: (t: QType) => number;
+    settings: RecoSettings;
+    /** Renfort déjà fait aujourd'hui (séance « Renfort » terminée). */
+    renfortDone: boolean;
+    /** Secondes de calcul mental déjà faites aujourd'hui (entraîneur et mode Minute). */
+    calcSeconds: number;
+  },
+): TodayView {
+  if (view.dayKind === 'blackout') return view;
+  const items = [...view.items];
+  const freeIdx = items.findIndex((i) => i.kind === 'free');
+  let free = freeIdx >= 0 ? items[freeIdx]!.minutes : 0;
+  const sessions = items.filter((i) => i.kind === 'session' && i.session);
+  const sessionMinutes = sessions.reduce((t, i) => t + i.minutes, 0);
+  const planned = new Set(sessions.flatMap((i) => i.session!.refs ?? []).map(canonical));
+  const added: TodayItem[] = [];
+  const minutes = renfortMinutes(sessionMinutes, free, reco.settings);
+  if (minutes > 0 && reco.catalog) {
+    const r = planRenfort(reco.weakness, { catalog: reco.catalog, infoOf: reco.infoOf, done: reco.done, planned, targetSec: reco.targetSec }, minutes, sessionMinutes, reco.settings);
+    if (r) {
+      const detail =
+        r.source === 'generator'
+          ? `${r.gen!.count} question${r.gen!.count > 1 ? 's' : ''} générée${r.gen!.count > 1 ? 's' : ''} · ${TYPES[r.gen!.type].label}`
+          : r.source === 'drill'
+            ? `Entraîneur : ${r.drillModules!.join(', ')}`
+            : `${r.refs.length} question${r.refs.length > 1 ? 's' : ''} · ${r.refs.slice(0, 6).map((x) => `${BOOKS[parseRef(x).book]?.short ?? ''} ${parseRef(x).n}`).join(', ')}${r.refs.length > 6 ? '…' : ''}`;
+      added.push({ key: 'renfort', kind: 'renfort', title: `Renfort : ${r.unit.label}`, detail, minutes, why: r.why, renfort: r, manualDone: false, done: reco.renfortDone });
+      free -= minutes;
+    }
+  }
+  if (view.dayKind === 'remote') {
+    const m = Math.max(CALC_MIN, Math.min(CALC_MAX, free));
+    added.push({
+      key: 'calc',
+      kind: 'calc',
+      title: `Calcul mental · ${CALC_MIN} à ${CALC_MAX} min`,
+      detail: 'Mode Minute : module de l’entraîneur le plus faible, ou celui de la notion à renforcer.',
+      minutes: m,
+      why: [
+        'Jour de télétravail : 5 à 10 min de calcul mental entretiennent la vitesse du Quant (sans calculatrice au test).',
+        `Coché dès ${CALC_MIN} min de calcul aujourd’hui (${Math.floor(reco.calcSeconds / 60)} min faites) ; compté dans les minutes grappillées, hors heures du plan.`,
+      ],
+      manualDone: false,
+      done: reco.calcSeconds >= CALC_MIN * 60,
+    });
+    free = Math.max(0, free - m);
+  }
+  if (!added.length) return view;
+  // Insérés avant le temps libre restant (ordre de priorité de CLAUDE.md).
+  if (freeIdx >= 0) {
+    const f = items[freeIdx]!;
+    items.splice(freeIdx, 1, ...added, ...(free > 0 ? [{ ...f, minutes: free, title: `Fin de créneau : ${hm(free)}` }] : []));
+  } else items.push(...added);
+  return { ...view, items };
 }
 
 function itemNote(s: PlannedSession): string | null {

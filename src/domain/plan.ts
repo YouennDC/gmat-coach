@@ -198,7 +198,7 @@ const BASE_ITEMS: PlanItem[] = [
     protected: false,
     timed: 'none',
     cutTier: 2,
-    note: 'Notions faibles : déterminées par tes résultats (moteur en V2).',
+    note: 'Notions faibles : choisies par le moteur de recommandation (V2.3) d’après tes résultats ; sans données suffisantes (5 tentatives par notion), la séance attend.',
   },
   {
     id: 'S3-VERIFIER-REPORT',
