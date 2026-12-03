@@ -83,6 +83,8 @@ export interface Settings {
   };
   /** « Mes règles » (V2.2a) : intervalle en jours de chaque boîte (5 boîtes de Leitner). */
   cardIntervals: number[];
+  /** Badge sur l'icône (V2.2b, iPad) : nombre de cartes « Mes règles » dues. Désactivé par défaut. */
+  badge: boolean;
   lastExportAt: string | null;
   updatedAt: string;
 }
@@ -144,6 +146,7 @@ export function defaultSettings(now: Date = new Date()): Settings {
     genLevelLog: [],
     drill: { ...defaultProgress(), selected: [...DRILL_MODULES], mode: 'infinite', bestSprint: 0 },
     cardIntervals: [1, 3, 7, 14, 30],
+    badge: false,
     lastExportAt: null,
     updatedAt: now.toISOString(),
   };

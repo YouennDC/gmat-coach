@@ -10,8 +10,9 @@
 import { DRILL_MODULES, type DrillModule } from '../gen/drill.ts';
 import { addDays, type LocalDate } from './dates.ts';
 
-export type DrillMode = 'infinite' | 'sprint' | 'series';
-export const DRILL_MODE_LABEL: Record<DrillMode, string> = { infinite: 'Infini', sprint: 'Sprint 3 min', series: 'Série de 20' };
+/** « minute » : réponse donnée dans le mode Minute (V2.2b), même règle de niveau. */
+export type DrillMode = 'infinite' | 'sprint' | 'series' | 'minute';
+export const DRILL_MODE_LABEL: Record<DrillMode, string> = { infinite: 'Infini', sprint: 'Sprint 3 min', series: 'Série de 20', minute: 'Mode Minute' };
 export const SPRINT_MS = 180_000;
 export const SERIES_LENGTH = 20;
 

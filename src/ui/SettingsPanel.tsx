@@ -6,8 +6,59 @@ import { SECTIONS } from '../domain/mocks';
 import { defaultSettings, type Settings } from '../domain/settings';
 import { onDataChanged } from './platform';
 import { DRILL_LABEL, DRILL_MODULES } from '../gen/drill';
+import { refreshBadge, requestBadgePermission, setBadge, type BadgeResult } from './badge';
 
 const DAYS = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche'];
+
+const BADGE_MESSAGE: Record<BadgeResult, string> = {
+  ok: 'Badge activé : il affiche le nombre de cartes « Mes règles » dues. S’il n’apparaît pas, vérifie Réglages de l’iPad › Notifications › GMAT Coach › Badges.',
+  unsupported: 'Badge non pris en charge sur cet appareil (il l’est sur iPad, appli ajoutée à l’écran d’accueil).',
+  denied: 'Autorisation refusée : le badge ne s’affichera pas. Tu peux la donner plus tard dans les Réglages de l’iPad › Notifications.',
+  'not-allowed': 'L’iPad a refusé d’afficher le badge (autorisation manquante) : vérifie Réglages › Notifications › GMAT Coach.',
+  error: 'Le badge n’a pas pu être affiché sur cet appareil.',
+};
+
+/** Badge sur l'icône (V2.2b) : désactivé par défaut ; l'activation demande l'autorisation des notifications. */
+function BadgeSetting({ s, onSave }: { s: Settings; onSave: (next: Settings, what: string) => Promise<void> }) {
+  const [status, setStatus] = useState<BadgeResult | null>(null);
+  return (
+    <div data-testid="badge-setting">
+      <h3>Badge sur l’icône (iPad)</h3>
+      <p class="muted small">L’iPad va demander l’autorisation des notifications ; l’appli n’en enverra aucune avant la V3.</p>
+      {s.badge ? (
+        <button
+          class="btn"
+          data-testid="badge-off"
+          onClick={async () => {
+            await onSave({ ...s, badge: false }, 'badge désactivé');
+            await setBadge(0);
+            setStatus(null);
+          }}
+        >
+          Désactiver le badge
+        </button>
+      ) : (
+        <button
+          class="btn"
+          data-testid="badge-on"
+          onClick={async () => {
+            const p = await requestBadgePermission();
+            if (p !== 'ok') return setStatus(p);
+            await onSave({ ...s, badge: true }, 'badge activé');
+            setStatus(await refreshBadge());
+          }}
+        >
+          Activer le badge
+        </button>
+      )}
+      {status && (
+        <p class="small" role="status" data-testid="badge-status">
+          {BADGE_MESSAGE[status]}
+        </p>
+      )}
+    </div>
+  );
+}
 
 /**
  * Réglages : toutes les données de référence de CLAUDE.md sont modifiables ici (hypothèses réglables).
@@ -198,6 +249,8 @@ export function SettingsPanel() {
           }),
         )}
       </div>
+
+      <BadgeSetting s={s} onSave={save} />
 
       <h3>Mes règles (répétition espacée)</h3>
       <p class="muted small">Intervalle de chaque boîte, en jours : « Je savais » fait passer à la boîte suivante, « À revoir » renvoie à la boîte 1.</p>

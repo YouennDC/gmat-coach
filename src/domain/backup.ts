@@ -7,6 +7,7 @@
 import type { DrillRecord } from './drills.ts';
 import type { Flag } from './flags.ts';
 import type { Card } from './learning.ts';
+import type { MinuteRecord } from './minute.ts';
 import type { LogEntry } from './log.ts';
 import type { Decision, Mock } from './mocks.ts';
 import { defaultPlanState, type PlanState } from './schedule.ts';
@@ -41,6 +42,8 @@ export interface BackupData {
   flags: Flag[];
   /** « Mes règles » (V2.2a) : état de répétition espacée de chaque carte ; la plus récente l'emporte. */
   cards: Card[];
+  /** Mode Minute (V2.2b) : temps grappillé, ajout seul, union. */
+  minutes: MinuteRecord[];
 }
 
 export interface Backup {
@@ -62,7 +65,7 @@ export const tombstoneOf = (store: Erasable, key: string, deletedAt: string): To
 });
 
 export function emptyData(): BackupData {
-  return { attempts: [], sessions: [], logEntries: [], mocks: [], decisions: [], plan: null, settings: null, tombstones: [], drills: [], flags: [], cards: [] };
+  return { attempts: [], sessions: [], logEntries: [], mocks: [], decisions: [], plan: null, settings: null, tombstones: [], drills: [], flags: [], cards: [], minutes: [] };
 }
 
 export function buildBackup(data: BackupData, schemaVersion: number, deviceId: string, now: Date = new Date()): Backup {
@@ -82,6 +85,7 @@ export function buildBackup(data: BackupData, schemaVersion: number, deviceId: s
       entraîneur: data.drills.length,
       douteuses: data.flags.length,
       cartes: data.cards.length,
+      minutes: data.minutes.length,
     },
     data,
   };
@@ -119,6 +123,7 @@ export function readBackup(raw: unknown, currentSchema: number): { ok: true; bac
       drills: arr(d.drills, 'drills'),
       flags: arr(d.flags, 'flags'),
       cards: arr(d.cards, 'cards'),
+      minutes: arr(d.minutes, 'minutes'),
     };
     for (const [name, list] of Object.entries(data)) {
       if (Array.isArray(list) && list.some((x) => !x || typeof x !== 'object' || typeof (x as { id?: unknown }).id !== 'string')) {
@@ -227,6 +232,7 @@ export function mergeData(local: BackupData, incoming: BackupData): { data: Back
       drills: [...drills.values()],
       flags: mergeStore('flags', 'douteuses', local.flags, incoming.flags),
       cards: mergeStore('cards', 'cartes', local.cards, incoming.cards),
+      minutes: [...new Map([...local.minutes, ...incoming.minutes].map((x) => [x.id, x])).values()],
     },
     report,
   };

@@ -1496,6 +1496,41 @@ h2.inline {
   gap: 6px;
 }
 
+/* ---------- V2.2b : mode Minute ---------- */
+.minute-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.minute-bar .btn {
+  min-width: 96px;
+  justify-content: center;
+  text-decoration: none;
+}
+
+.minute {
+  display: grid;
+  gap: 12px;
+}
+
+.minute > * {
+  min-width: 0;
+}
+
+.minute > .card {
+  margin-top: 0;
+}
+
+.minute-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 a.chip-btn {
   display: inline-flex;
   align-items: center;

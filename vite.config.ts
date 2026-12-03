@@ -31,6 +31,12 @@ export default defineConfig({
           { src: 'pwa-512x512.png', sizes: '512x512', type: 'image/png' },
           { src: 'maskable-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
         ],
+        // Raccourcis d'icône (V2.2b) : appui long sur l'icône (Chrome Android ; non pris en charge sur iPadOS).
+        shortcuts: [
+          { name: 'Calcul 2 min', short_name: 'Calcul', url: `${BASE}#/minute/calc`, description: 'Mode Minute : calcul mental' },
+          { name: 'Mes règles', short_name: 'Règles', url: `${BASE}#/minute/regles`, description: 'Mode Minute : cartes « Mes règles » dues' },
+          { name: 'Une TA', short_name: 'Une TA', url: `${BASE}#/minute/ta`, description: 'Mode Minute : une question Table Analysis générée' },
+        ],
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,webmanifest}'],

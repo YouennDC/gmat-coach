@@ -4,6 +4,8 @@ import { PackImport } from './PackImport';
 import { MocksPanel } from './MocksPanel';
 import { DataPanel } from './DataPanel';
 import { FlagsPanel } from './FlagsPanel';
+import { MinutePage } from './MinutePage';
+import { refreshBadge } from './badge';
 import { InstallCard } from './InstallCard';
 import { SettingsPanel } from './SettingsPanel';
 import { PlanPage } from './PlanPage';
@@ -35,12 +37,20 @@ const PLACEHOLDER: Record<TabId, { title: string; text: string }> = {
   },
 };
 
+const isMinute = (h: string) => /^#\/minute/.test(h);
+
 export function App() {
   const [tab, setTab] = useState<TabId>(() => tabFromHash(location.hash));
+  // Mode Minute (V2.2b) : #/minute et ses raccourcis d'icône ; l'onglet Aujourd'hui reste actif.
+  const [minute, setMinute] = useState(() => (isMinute(location.hash) ? location.hash : ''));
 
   useEffect(() => {
-    const onHash = () => setTab(tabFromHash(location.hash));
+    const onHash = () => {
+      setTab(tabFromHash(location.hash));
+      setMinute(isMinute(location.hash) ? location.hash : '');
+    };
     window.addEventListener('hashchange', onHash);
+    void refreshBadge(); // badge iPad (si activé) : cartes « Mes règles » dues
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
@@ -50,9 +60,10 @@ export function App() {
     <div class="shell">
       <UpdateBanner />
       <main class="content" id="main" aria-labelledby="page-title">
-        <h1 id="page-title">{page.title}</h1>
+        <h1 id="page-title">{minute ? 'Mode Minute' : page.title}</h1>
         {page.text && <p class="muted">{page.text}</p>}
-        {tab === 'aujourdhui' && <TodayPage />}
+        {minute && <MinutePage key={minute} />}
+        {tab === 'aujourdhui' && !minute && <TodayPage />}
         {tab === 'plan' && <PlanPage />}
         {tab === 'seance' && <SessionPage />}
         {tab === 'erreurs' && <ErrorsPage />}

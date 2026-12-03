@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
-import { db, getActiveSession, getCards, getDrills, getFlags, getLogEntries } from '../db/db';
+import { db, getActiveSession, getCards, getDrills, getFlags, getLogEntries, getMinutes } from '../db/db';
+import { minuteTotals, minutesLabel, type MinuteRecord } from '../domain/minute';
 import { isoWeekday } from '../domain/dates';
 import type { DrillRecord } from '../domain/drills';
 import { excludedIds } from '../domain/flags';
@@ -24,13 +25,13 @@ export function TodayPage() {
   const { data, error, update } = usePlan();
   const [active, setActive] = useState<SessionRecord | undefined>(undefined);
   // Apprentissage (V2.2a) : cartes « Mes règles » dues, revue du dimanche.
-  const [learn, setLearn] = useState<{ entries: LogEntry[]; cards: Card[]; drills: DrillRecord[]; excluded: Set<string> } | null>(null);
+  const [learn, setLearn] = useState<{ entries: LogEntry[]; cards: Card[]; drills: DrillRecord[]; excluded: Set<string>; minutes: MinuteRecord[] } | null>(null);
   useEffect(() => {
     void db().then(getActiveSession).then(setActive);
     void (async () => {
       const d = await db();
-      const [entries, cards, drills, flags] = await Promise.all([getLogEntries(d), getCards(d), getDrills(d), getFlags(d)]);
-      setLearn({ entries, cards, drills, excluded: excludedIds(flags) });
+      const [entries, cards, drills, flags, minutes] = await Promise.all([getLogEntries(d), getCards(d), getDrills(d), getFlags(d), getMinutes(d)]);
+      setLearn({ entries, cards, drills, excluded: excludedIds(flags), minutes });
     })();
   }, []);
   if (error) return <p class="report ko">Erreur de lecture des données : {error}</p>;
@@ -46,6 +47,17 @@ export function TodayPage() {
   return (
     <div class="two-col">
       <div>
+        <div class="minute-bar">
+          <a class="btn primary" href="#/minute" data-testid="minute-start">
+            2 min
+          </a>
+          <span class="small muted" data-testid="minute-today">
+            {learn ? (() => {
+              const t = minuteTotals(learn.minutes, ctx.today);
+              return `Mode Minute · ${minutesLabel(t.today)} grappillées aujourd’hui · ${minutesLabel(t.week)} cette semaine (hors heures du plan)`;
+            })() : ''}
+          </span>
+        </div>
         <section class="card day" aria-label="Journée" data-testid="today-day">
           <div class="day-line">
             <strong class="capitalize">{view.dateLabel}</strong>

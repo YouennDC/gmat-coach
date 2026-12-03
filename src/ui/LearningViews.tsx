@@ -28,6 +28,7 @@ import type { Settings } from '../domain/settings';
 import { DRILL_LABEL, type DrillModule } from '../gen/drill';
 import type { GenType } from '../gen/index';
 import { copyText } from './flagActions';
+import { refreshBadge } from './badge';
 import { startGeneratedSession, startSession } from './sessionActions';
 
 const pct = (x: number | null) => (x === null ? '—' : `${Math.round(x * 100)} %`);
@@ -65,6 +66,7 @@ export function RulesTab(props: { entries: LogEntry[]; cards: Card[]; today: Loc
       );
     const answer = async (knew: boolean) => {
       await putCard(await db(), reviewCard(cur.card, knew, props.today, props.settings.cardIntervals));
+      void refreshBadge();
       setDone((d) => (knew ? { ...d, knew: d.knew + 1 } : { ...d, again: d.again + 1 }));
       setShown(false);
       setK((x) => x + 1);

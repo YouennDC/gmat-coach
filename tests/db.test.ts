@@ -15,7 +15,7 @@ import {
 } from '../src/db/db';
 import { markItemDone } from '../src/domain/schedule';
 import { addAttempt, doneMap, failedSet, getAttempts, getInProgressSession, saveSession, splitStored } from '../src/db/db';
-import { DB_VERSION, eraseRecord, getFlags, getLogEntries, putFlag, readAllData, setLogDoubtful } from '../src/db/db';
+import { DB_VERSION, eraseRecord, getFlags, getLogEntries, getMinuteState, putFlag, readAllData, setLogDoubtful } from '../src/db/db';
 import { emptyData, mergeData } from '../src/domain/backup';
 import type { Attempt, SessionRecord } from '../src/domain/session';
 import { defaultSettings, withDefaults } from '../src/domain/settings';
@@ -168,7 +168,18 @@ describe('migrations et état du plan', () => {
     expect((await getSettings(v9)).cardIntervals).toEqual([1, 3, 7, 14, 30]);
   });
 
-  it('migration v1 → v9 : le pack et les réglages importés en V1.1 sont conservés', async () => {
+  it('migration v9 → v10 : store « minutes » créé ; état de reprise du mode Minute par défaut', async () => {
+    const v9 = await openCoachDb('gmat-coach', 9);
+    await v9.put('cards', { id: 'card-e1' } as never);
+    v9.close();
+    const v10 = await openCoachDb();
+    expect(v10.objectStoreNames.contains('minutes')).toBe(true);
+    expect((await v10.getAll('cards')).map((c) => c.id)).toEqual(['card-e1']);
+    expect(await getMinuteState(v10)).toMatchObject({ key: 'minute', current: null, drillsInARow: 0, nextGen: 'TA' });
+    expect((await getSettings(v10)).badge).toBe(false); // badge désactivé par défaut
+  });
+
+  it('migration v1 → v10 : le pack et les réglages importés en V1.1 sont conservés', async () => {
     const v1 = await openCoachDb('gmat-coach', 1);
     await importPack(v1, fakePack());
     await saveSettings(v1, { ...(await getSettings(v1)), exportReminderDays: 5 });

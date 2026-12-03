@@ -15,6 +15,7 @@ import { SPLIT_DUPLICATES, TYPES, rangeOf } from '../domain/books.ts';
 import type { DrillRecord } from '../domain/drills.ts';
 import type { Flag } from '../domain/flags.ts';
 import type { Card } from '../domain/learning.ts';
+import { emptyMinuteState, type MinuteRecord, type MinuteState } from '../domain/minute.ts';
 import type { LocalDate } from '../domain/dates.ts';
 
 export const DB_NAME = 'gmat-coach';
@@ -22,8 +23,9 @@ export const DB_NAME = 'gmat-coach';
  *  v4 (V1.4) : logEntries. v5 (V1.5) : mocks, decisions. v6 (V1.6) : tombstones.
  *  v7 (V2.1a) : VRv 239 / OG 741 séparées dans le pack déjà importé (aucun nouveau store).
  *  v8 (V2.1e) : drills (réponses de l'entraîneur), flags (questions douteuses).
- *  v9 (V2.2a) : cards (« Mes règles », répétition espacée). */
-export const DB_VERSION = 9;
+ *  v9 (V2.2a) : cards (« Mes règles », répétition espacée).
+ *  v10 (V2.2b) : minutes (temps du mode Minute) ; l'état de reprise est dans meta (clé « minute »). */
+export const DB_VERSION = 10;
 
 export interface DeviceInfo {
   key: 'device';
@@ -54,7 +56,7 @@ export interface CoachDB extends DBSchema {
   };
   meta: {
     key: string;
-    value: PackInfo | DeviceInfo;
+    value: PackInfo | DeviceInfo | MinuteState;
   };
   settings: {
     key: string;
@@ -104,6 +106,10 @@ export interface CoachDB extends DBSchema {
   cards: {
     key: string;
     value: Card;
+  };
+  minutes: {
+    key: string;
+    value: MinuteRecord;
   };
 }
 
@@ -160,7 +166,10 @@ export function openCoachDb(name: string = DB_NAME, version: number = DB_VERSION
       if (oldVersion < 9 && version >= 9) {
         db.createObjectStore('cards', { keyPath: 'id' });
       }
-      // if (oldVersion < 10) { … } : prochaines migrations ici.
+      if (oldVersion < 10 && version >= 10) {
+        db.createObjectStore('minutes', { keyPath: 'id' });
+      }
+      // if (oldVersion < 11) { … } : prochaines migrations ici.
     },
   });
 }
@@ -440,7 +449,7 @@ export async function eraseRecord(db: Db, store: Erasable, key: string, now: Dat
 // ---------------------------------------------------------------------------
 
 export async function readAllData(db: Db): Promise<BackupData> {
-  const [attempts, sessions, logEntries, mocks, decisions, plan, settings, tombstones, drills, flags, cards] = await Promise.all([
+  const [attempts, sessions, logEntries, mocks, decisions, plan, settings, tombstones, drills, flags, cards, minutes] = await Promise.all([
     db.getAll('attempts'),
     db.getAll('sessions'),
     db.getAll('logEntries'),
@@ -452,13 +461,14 @@ export async function readAllData(db: Db): Promise<BackupData> {
     db.getAll('drills'),
     db.getAll('flags'),
     db.getAll('cards'),
+    db.getAll('minutes'),
   ]);
-  return { attempts, sessions, logEntries, mocks, decisions, plan: plan ?? null, settings: settings ?? null, tombstones, drills, flags, cards };
+  return { attempts, sessions, logEntries, mocks, decisions, plan: plan ?? null, settings: settings ?? null, tombstones, drills, flags, cards, minutes };
 }
 
 /** Remplace les données personnelles par le résultat d'une fusion, en une seule transaction (le pack n'est pas touché). */
 export async function writeAllData(db: Db, data: BackupData): Promise<void> {
-  const stores = ['attempts', 'sessions', 'logEntries', 'mocks', 'decisions', 'plan', 'settings', 'tombstones', 'drills', 'flags', 'cards'] as const;
+  const stores = ['attempts', 'sessions', 'logEntries', 'mocks', 'decisions', 'plan', 'settings', 'tombstones', 'drills', 'flags', 'cards', 'minutes'] as const;
   const tx = db.transaction([...stores], 'readwrite');
   for (const s of ['sessions', 'logEntries', 'mocks', 'decisions', 'tombstones', 'flags', 'cards'] as const) await tx.objectStore(s).clear();
   for (const x of data.cards) await tx.objectStore('cards').put(x);
@@ -468,6 +478,8 @@ export async function writeAllData(db: Db, data: BackupData): Promise<void> {
   const existingDrills = new Set(await tx.objectStore('drills').getAllKeys());
   for (const x of data.drills) if (!existingDrills.has(x.id)) await tx.objectStore('drills').put(x);
   for (const x of data.flags) await tx.objectStore('flags').put(x);
+  const existingMinutes = new Set(await tx.objectStore('minutes').getAllKeys());
+  for (const x of data.minutes) if (!existingMinutes.has(x.id)) await tx.objectStore('minutes').put(x);
   for (const x of data.sessions) await tx.objectStore('sessions').put(x);
   for (const x of data.logEntries) await tx.objectStore('logEntries').put(x);
   for (const x of data.mocks) await tx.objectStore('mocks').put(x);
@@ -501,6 +513,23 @@ export async function putFlag(db: Db, f: Flag): Promise<void> {
   await tx.objectStore('flags').put(f);
   await tx.objectStore('tombstones').delete(`flags:${f.id}`);
   await tx.done;
+}
+
+export function getMinutes(db: Db): Promise<MinuteRecord[]> {
+  return db.getAll('minutes');
+}
+
+export async function addMinute(db: Db, r: MinuteRecord): Promise<void> {
+  await db.add('minutes', r);
+}
+
+/** État de reprise du mode Minute (propre à l'appareil, hors sauvegarde). */
+export async function getMinuteState(db: Db): Promise<MinuteState> {
+  return { ...emptyMinuteState(), ...((await db.get('meta', 'minute')) as MinuteState | undefined) };
+}
+
+export async function saveMinuteState(db: Db, s: MinuteState): Promise<void> {
+  await db.put('meta', s);
 }
 
 export function getCards(db: Db): Promise<Card[]> {
