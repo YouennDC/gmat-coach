@@ -15,6 +15,7 @@
     "test:watch": "vitest",
     "test:guard": "node scripts/copyright-guard.mjs",
     "test:e2e": "playwright test",
+    "test:local": "npm run build && playwright test -c playwright.local.config.ts",
     "icons": "node scripts/gen-icons.mjs",
     "check": "npm run typecheck && npm test && npm run build && npm run test:guard && npm run test:e2e",
     "pack": "node scripts/extract-pack.ts"

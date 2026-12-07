@@ -2,13 +2,13 @@
 // Priorité (CLAUDE.md) : révisions dues → jalon du jour → séance du plan → renfort sur la notion la plus
 // faible (V2.3, sur le temps libre, ≤ 30 % de la séance) → 5–10 min de calcul mental les jours de télétravail.
 
-import { BOOKS, TYPES, type QType } from './books.ts';
+import { BOOKS, refLabel, TYPES, type QType } from './books.ts';
 import { planRenfort, renfortMinutes, type NotionInfo, type Renfort, type RecoSettings, type Weakness } from './weakness.ts';
 import { canonical, type CatalogQ } from './schedule.ts';
 import { compareLocal, daysBetween, formatFr, isoWeekday, type LocalDate } from './dates.ts';
 import { weeksFor, SCENARIO_LABEL, type Timed } from './plan.ts';
 import { REVIEW_RESERVE_MIN, planCapacity, parseRef, proposeCuts, type CutProposal, type PlanContext, type PlanResult, type PlannedSession } from './schedule.ts';
-import { fitReviews, type DueReview } from './log.ts';
+import { entryLabel, fitReviews, type DueReview } from './log.ts';
 
 export type TodayKind = 'reviews' | 'milestone' | 'catchup' | 'session' | 'renfort' | 'calc' | 'free' | 'info';
 
@@ -64,6 +64,8 @@ export function hm(min: number): string {
 function refsSummary(refs: string[]): string {
   if (!refs.length) return '';
   const { book } = parseRef(refs[0]!);
+  // Références hors livre (questions générées, entraîneur) : libellé de chaque référence, sans plantage.
+  if (!BOOKS[book] || refs.some((r) => parseRef(r).book !== book)) return `${refs.slice(0, 6).map(refLabel).join(', ')}${refs.length > 6 ? '…' : ''}`;
   const nums = refs.map((r) => parseRef(r).n);
   const contiguous = nums.every((n, i) => i === 0 || n === nums[i - 1]! + 1);
   const short = BOOKS[book].short;
@@ -114,7 +116,8 @@ export function buildToday(plan: PlanResult, ctx: PlanContext, due: DueReview[] 
     ];
     if (fitted.carried.length) {
       why.push(
-        `Reportées : ${fitted.carried.map((d) => `${refsSummary([d.entry.ref])} (${d.step}, due le ${formatFr(d.due, false)})`).join(' ; ')}.`,
+        // entryLabel : une ligne de l'entraîneur n'a pas de référence de livre (« Entraîneur · notion »).
+        `Reportées : ${fitted.carried.map((d) => `${entryLabel(d.entry)} (${d.step}, due le ${formatFr(d.due, false)})`).join(' ; ')}.`,
       );
     }
     items.push({

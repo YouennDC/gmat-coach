@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useCallback, useEffect, useState } from 'preact/hooks';
+import { BlockError, Guard } from './Guard';
+import type { LocalDate } from '../domain/dates';
 import { db, getActiveSession, getCards, getDoneSessions, getDrills, getFlags, getLogEntries, getMinutes, getSettings } from '../db/db';
 import { today as todayLocal } from '../domain/dates';
 import { minuteTotals, minutesLabel, type MinuteRecord } from '../domain/minute';
@@ -11,7 +13,7 @@ import { WeeklyReviewCard } from './LearningViews';
 import type { SessionRecord } from '../domain/session';
 import { formatFr } from '../domain/dates';
 import { decideCuts, markItemDone, parseRef, type CutProposal } from '../domain/schedule';
-import { buildToday, hm, withRecommendations, type TodayItem } from '../domain/today';
+import { buildToday, hm, withRecommendations, type TodayItem, type TodayView } from '../domain/today';
 import { refLabel } from '../domain/books';
 import { usePlan } from './usePlan';
 import { resumeSession, startGeneratedSession, startSession } from './sessionActions';
@@ -22,83 +24,129 @@ import { TEST_A_DATE } from '../domain/mocks';
 import { switchScenario } from '../domain/schedule';
 import { canonical } from '../domain/schedule';
 
+interface Learn {
+  entries: LogEntry[];
+  cards: Card[];
+  drills: DrillRecord[];
+  excluded: Set<string>;
+  minutes: MinuteRecord[];
+  renfortDone: boolean;
+}
+
 export function TodayPage() {
-  const { data, error, update } = usePlan();
+  const { data, error, slow, update, reload } = usePlan();
   const [active, setActive] = useState<SessionRecord | undefined>(undefined);
   // Apprentissage (V2.2a) : cartes « Mes règles » dues, revue du dimanche.
-  const [learn, setLearn] = useState<{
-    entries: LogEntry[];
-    cards: Card[];
-    drills: DrillRecord[];
-    excluded: Set<string>;
-    minutes: MinuteRecord[];
-    renfortDone: boolean;
-  } | null>(null);
-  useEffect(() => {
-    void db().then(getActiveSession).then(setActive);
-    void (async () => {
+  const [learn, setLearn] = useState<Learn | null>(null);
+  const [learnError, setLearnError] = useState<unknown>(null);
+  const loadLearn = useCallback(async () => {
+    try {
       const d = await db();
+      setActive(await getActiveSession(d));
       const [entries, cards, drills, flags, minutes, done] = await Promise.all([getLogEntries(d), getCards(d), getDrills(d), getFlags(d), getMinutes(d), getDoneSessions(d)]);
       const today = todayLocal(new Date(), (await getSettings(d)).timeZone);
       // Renfort du jour fait : une séance « Renfort : … » terminée aujourd'hui.
       const renfortDone = done.some((s) => s.localDate === today && s.label.startsWith('Renfort'));
       setLearn({ entries, cards, drills, excluded: excludedIds(flags), minutes, renfortDone });
-    })();
+      setLearnError(null);
+    } catch (e) {
+      console.error('Aujourd’hui : lecture du carnet', e);
+      setLearnError(e);
+    }
   }, []);
-  if (error) return <p class="report ko">Erreur de lecture des données : {error}</p>;
-  if (!data) return <p class="muted">Chargement…</p>;
+  useEffect(() => void loadLearn(), [loadLearn]);
+  const retryAll = async () => {
+    await Promise.all([reload(), loadLearn()]);
+  };
+
+  const minuteBar = (
+    <div class="minute-bar">
+      <a class="btn primary" href="#/minute" data-testid="minute-start">
+        2 min
+      </a>
+      <span class="small muted" data-testid="minute-today">
+        {learn && data
+          ? (() => {
+              const t = minuteTotals(learn.minutes, data.ctx.today);
+              return `Mode Minute · ${minutesLabel(t.today)} grappillées aujourd’hui · ${minutesLabel(t.week)} cette semaine (hors heures du plan)`;
+            })()
+          : ''}
+      </span>
+    </div>
+  );
+  // Jamais de chargement infini : erreur ou lenteur → message et « Réessayer » ; le bouton « 2 min » reste là.
+  if (error || !data) {
+    return (
+      <div>
+        {minuteBar}
+        {error ? (
+          <BlockError name="Données du jour" error={`erreur de lecture : ${error}`} onRetry={retryAll} />
+        ) : slow ? (
+          <BlockError name="Données du jour" error="aucune réponse après 8 s" onRetry={retryAll} />
+        ) : (
+          <p class="muted">Chargement…</p>
+        )}
+      </div>
+    );
+  }
   const { ctx, plan, due, pendingDecisions } = data;
   const retest = ctx.state.scenario === 'A' && ctx.today > TEST_A_DATE;
   // Rappel d'export : s'il y a des données et que le dernier export date de plus de N jours (ou jamais).
   const last = ctx.settings.lastExportAt ? localDateOf(new Date(ctx.settings.lastExportAt), ctx.settings.timeZone) : null;
   const exportLate = ctx.done.size > 0 && (!last || daysBetween(last, ctx.today) > ctx.settings.exportReminderDays);
-  // Renfort et calcul mental (V2.3), sur le temps libre du jour.
-  const view = withRecommendations(buildToday(plan, ctx, due), {
-    weakness: data.reco.weakness,
-    catalog: ctx.catalog,
-    infoOf: data.reco.infoOf,
-    done: new Set(ctx.done.keys()),
-    targetSec: (t) => ctx.settings.targetSec[t],
-    settings: ctx.settings.reco,
-    renfortDone: learn?.renfortDone ?? false,
-    calcSeconds: (learn?.drills ?? []).filter((r) => r.localDate === ctx.today).reduce((t, r) => t + r.seconds, 0),
-  });
+  // Renfort et calcul mental (V2.3), sur le temps libre du jour. Un échec ici ne bloque pas les autres blocs.
+  let view: TodayView | null = null;
+  let viewError: unknown = null;
+  try {
+    view = withRecommendations(buildToday(plan, ctx, due), {
+      weakness: data.reco.weakness,
+      catalog: ctx.catalog,
+      infoOf: data.reco.infoOf,
+      done: new Set(ctx.done.keys()),
+      targetSec: (t) => ctx.settings.targetSec[t],
+      settings: ctx.settings.reco,
+      renfortDone: learn?.renfortDone ?? false,
+      calcSeconds: (learn?.drills ?? []).filter((r) => r.localDate === ctx.today).reduce((t, r) => t + r.seconds, 0),
+    });
+  } catch (e) {
+    console.error('Aujourd’hui : calcul du plan du jour', e);
+    viewError = e;
+  }
   const now = new Date();
 
   return (
     <div class="two-col">
       <div>
-        <div class="minute-bar">
-          <a class="btn primary" href="#/minute" data-testid="minute-start">
-            2 min
-          </a>
-          <span class="small muted" data-testid="minute-today">
-            {learn ? (() => {
-              const t = minuteTotals(learn.minutes, ctx.today);
-              return `Mode Minute · ${minutesLabel(t.today)} grappillées aujourd’hui · ${minutesLabel(t.week)} cette semaine (hors heures du plan)`;
-            })() : ''}
-          </span>
-        </div>
-        <section class="card day" aria-label="Journée" data-testid="today-day">
-          <div class="day-line">
-            <strong class="capitalize">{view.dateLabel}</strong>
-            <span class={`chip chip-${view.dayKind}`}>{view.dayLabel}</span>
-          </div>
-          <div class="muted small">
-            {view.availableMinutes > 0 ? `${hm(view.availableMinutes)} disponibles` : 'Aucun temps GMAT prévu'}
-            {view.slots.length ? ` · ${view.slots.map((s) => s.replace('-', '–')).join(' ou ')}` : ''}
-            {view.weekId ? ` · semaine ${view.weekId}` : ''}
-          </div>
-          <div class="muted small">Scénario : {view.scenarioLabel}</div>
-        </section>
+        {minuteBar}
+        {view ? (
+          <Guard name="Journée" onRetry={retryAll}>
+            <section class="card day" aria-label="Journée" data-testid="today-day">
+              <div class="day-line">
+                <strong class="capitalize">{view.dateLabel}</strong>
+                <span class={`chip chip-${view.dayKind}`}>{view.dayLabel}</span>
+              </div>
+              <div class="muted small">
+                {view.availableMinutes > 0 ? `${hm(view.availableMinutes)} disponibles` : 'Aucun temps GMAT prévu'}
+                {view.slots.length ? ` · ${view.slots.map((s) => s.replace('-', '–')).join(' ou ')}` : ''}
+                {view.weekId ? ` · semaine ${view.weekId}` : ''}
+              </div>
+              <div class="muted small">Scénario : {view.scenarioLabel}</div>
+            </section>
 
-        {view.notices.map((n) => (
-          <p key={n} class="notice small">
-            {n}
-          </p>
-        ))}
+            {view.notices.map((n) => (
+              <p key={n} class="notice small">
+                {n}
+              </p>
+            ))}
+          </Guard>
+        ) : (
+          <BlockError name="Plan du jour" error={viewError} onRetry={retryAll} />
+        )}
 
-        <InstallCard />
+        <Guard name="Installation">
+          <InstallCard />
+        </Guard>
+        {learnError ? <BlockError name="Carnet et cartes" error={learnError} onRetry={retryAll} /> : null}
         {exportLate && (
           <p class="notice small" data-testid="export-reminder">
             {last ? `Dernier export il y a ${daysBetween(last, ctx.today)} jours` : 'Aucune sauvegarde exportée pour l’instant'} : exporte une
@@ -106,18 +154,15 @@ export function TodayPage() {
             <a href="#/plus">Exporter</a>
           </p>
         )}
-        {learn &&
-          (() => {
-            const n = ruleCards(learn.entries, learn.cards, ctx.today).due.length;
-            return n > 0 ? (
-              <p class="notice small" data-testid="rules-reminder">
-                Mes règles : {n} carte{n > 1 ? 's' : ''} à revoir (quelques secondes chacune).{' '}
-                <a href="#/erreurs">Réviser</a>
-              </p>
-            ) : null;
-          })()}
+        {learn && (
+          <Guard name="Mes règles" onRetry={retryAll}>
+            <RulesReminder learn={learn} today={ctx.today} />
+          </Guard>
+        )}
         {learn && isoWeekday(ctx.today) === 7 && (
-          <WeeklyReviewCard entries={learn.entries} drills={learn.drills} excluded={learn.excluded} today={ctx.today} sunday />
+          <Guard name="Revue du dimanche" onRetry={retryAll}>
+            <WeeklyReviewCard entries={learn.entries} drills={learn.drills} excluded={learn.excluded} today={ctx.today} sunday />
+          </Guard>
         )}
         {pendingDecisions.map((dec) => (
           <section key={dec.id} class="card resume" data-testid="today-decision">
@@ -155,6 +200,8 @@ export function TodayPage() {
           </section>
         )}
 
+        {view && (
+          <Guard name="À faire aujourd’hui" onRetry={retryAll}>
         <ol class="todo" aria-label="À faire aujourd’hui" data-testid="today-list">
           {view.items.map((it) => (
             <TodoRow
@@ -195,20 +242,34 @@ export function TodayPage() {
             />
           ))}
         </ol>
+          </Guard>
+        )}
       </div>
 
       <div>
-        {view.proposal ? (
-          <CutCard
-            proposal={view.proposal}
-            onAccept={() => update(decideCuts(ctx, view.proposal!, true, now))}
-            onRefuse={() => update(decideCuts(ctx, view.proposal!, false, now))}
-            late={view.late.map((s) => `${s.label} (${formatFr(s.date!, false)})`)}
-          />
+        {view?.proposal ? (
+          <Guard name="Proposition de coupe" onRetry={retryAll}>
+            <CutCard
+              proposal={view.proposal}
+              onAccept={() => update(decideCuts(ctx, view!.proposal!, true, now))}
+              onRefuse={() => update(decideCuts(ctx, view!.proposal!, false, now))}
+              late={view.late.map((s) => `${s.label} (${formatFr(s.date!, false)})`)}
+            />
+          </Guard>
         ) : null}
       </div>
     </div>
   );
+}
+
+function RulesReminder({ learn, today }: { learn: Learn; today: LocalDate }) {
+  const n = ruleCards(learn.entries, learn.cards, today).due.length;
+  return n > 0 ? (
+    <p class="notice small" data-testid="rules-reminder">
+      Mes règles : {n} carte{n > 1 ? 's' : ''} à revoir (quelques secondes chacune).{' '}
+      <a href="#/erreurs">Réviser</a>
+    </p>
+  ) : null;
 }
 
 function TodoRow({ item, onDone, onStart }: { item: TodayItem; onDone?: (done: boolean) => void; onStart?: () => void }) {

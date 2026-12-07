@@ -515,6 +515,21 @@ describe('Aujourd’hui : révisions dans le créneau du jour (décision du 30/1
     expect(buildToday(buildPlan(c), c, []).items.some((i) => i.kind === 'reviews')).toBe(false);
   });
 
+  it('bug du 6 déc. : révisions reportées de l’entraîneur (sans référence) et d’un générateur → pas de plantage, libellés lisibles', () => {
+    const odd = [
+      { entry: { id: 't1', ref: '', book: 'Entraîneur', notion: 'Statistiques — Median', date: '2026-12-03', type: 'PS' }, step: 'J+3' as const, due: '2026-12-06', late: 0, minutes: 4 },
+      { entry: { id: 'g1', ref: 'gen:ta:1:2:12345', book: 'Générateur TA', notion: 'TA niveau 2', date: '2026-12-03', type: 'TA' }, step: 'J+3' as const, due: '2026-12-06', late: 0, minutes: 4 },
+    ] as never[];
+    // 24 déc. : aucun temps GMAT, tout est reporté et listé dans le « Pourquoi ? ».
+    const c = ctx('2026-12-24', {}, { rebaseOn: '2026-12-24', overflowAck: 1e9 });
+    const r = buildToday(buildPlan(c), c, [...dueN(2), ...odd]).items.find((i) => i.kind === 'reviews')!;
+    expect(r.reviews!.carried).toHaveLength(4);
+    const why = r.why.join(' ');
+    expect(why).toContain('Entraîneur · Statistiques — Median (J+3');
+    expect(why).toContain('TA généré · niv. 2');
+    expect(why).toContain('OG 620');
+  });
+
   it('24 déc. : rien ne tient, tout est reporté', () => {
     const c = ctx('2026-12-24', {}, { rebaseOn: '2026-12-24', overflowAck: 1e9 });
     const r = buildToday(buildPlan(c), c, dueN(3)).items.find((i) => i.kind === 'reviews')!;

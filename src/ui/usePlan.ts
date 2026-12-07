@@ -71,6 +71,14 @@ export function usePlan() {
     }
   }, []);
 
+  // Jamais de chargement infini : au-delà de SLOW_MS sans réponse, on le dit (avec « Réessayer »).
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (data || error) return setSlow(false);
+    const t = setTimeout(() => setSlow(true), SLOW_MS);
+    return () => clearTimeout(t);
+  }, [data, error]);
+
   useEffect(() => {
     void load();
     // Recalcule quand l'app revient au premier plan (changement de jour, autre onglet).
@@ -87,5 +95,8 @@ export function usePlan() {
     [load],
   );
 
-  return { data, error, update };
+  return { data, error, slow, update, reload: load };
 }
+
+/** Délai au-delà duquel le chargement d'Aujourd'hui est signalé comme anormal. */
+const SLOW_MS = 8000;
