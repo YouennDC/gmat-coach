@@ -10,8 +10,13 @@
 import { addDays, compareLocal, isoWeekday, type LocalDate } from './dates.ts';
 import type { DrillRecord } from './drills.ts';
 import type { DrillModule } from '../gen/drill.ts';
+import { reviewRef } from './log.ts';
 
-export type MinuteKind = 'card' | 'drill' | 'gen';
+/**
+ * card : carte « Mes règles » ; fiche : carte « Fiches » (5a) ; review : révision J+3 / J+10 due d'une erreur de
+ * l'entraîneur ou d'une question générée (décision du 7/12 : jamais les questions officielles, qui demandent le PDF).
+ */
+export type MinuteKind = 'card' | 'fiche' | 'review' | 'drill' | 'gen';
 /** Entrées directes (raccourcis d'icône) : #/minute/calc, #/minute/regles, #/minute/ta. */
 export type MinuteFocus = 'calc' | 'regles' | 'ta' | null;
 
@@ -40,12 +45,17 @@ export interface MinuteState {
 
 export const emptyMinuteState = (): MinuteState => ({ key: 'minute', current: null, drillsInARow: 0, nextGen: 'TA', rotation: 0 });
 
-/** Prochain type d'élément. */
-export function nextKind(s: MinuteState, dueCards: number, focus: MinuteFocus): MinuteKind {
+/**
+ * Prochain type d'élément (décision du 7/12) : cartes « Mes règles » dues → cartes « Fiches » dues →
+ * révisions dues jouables (entraîneur, générées) → calcul mental (3 de suite) → 1 question générée.
+ */
+export function nextKind(s: MinuteState, dueCards: number, focus: MinuteFocus, dueFiches = 0, dueReviews = 0): MinuteKind {
   if (focus === 'calc') return 'drill';
   if (focus === 'ta') return 'gen';
   if (dueCards > 0) return 'card';
+  if (dueFiches > 0) return 'fiche';
   if (focus === 'regles') return 'drill'; // plus de carte due : on passe au calcul
+  if (dueReviews > 0) return 'review';
   return s.drillsInARow < DRILLS_IN_A_ROW ? 'drill' : 'gen';
 }
 
@@ -54,6 +64,19 @@ export function afterItem(s: MinuteState, kind: MinuteKind): MinuteState {
   if (kind === 'drill') return { ...s, current: null, drillsInARow: s.drillsInARow + 1 };
   if (kind === 'gen') return { ...s, current: null, drillsInARow: 0, nextGen: s.nextGen === 'TA' ? 'GI' : 'TA' };
   return { ...s, current: null };
+}
+
+/** Révisions dues jouables dans le mode Minute : erreurs de l'entraîneur et questions générées (pas les officielles). */
+export function minuteReviews<T extends { entry: { ref: string; questionId: string } }>(due: T[]): Array<T & { ref: string }> {
+  const out: Array<T & { ref: string }> = [];
+  const seen = new Set<string>();
+  for (const d of due) {
+    const ref = reviewRef(d.entry);
+    if (!ref?.startsWith('gen:') || seen.has(ref)) continue;
+    seen.add(ref);
+    out.push({ ...d, ref });
+  }
+  return out;
 }
 
 /**

@@ -195,9 +195,11 @@ export interface Card {
   lapses: number;
   lastAt: string | null;
   updatedAt: string;
+  /** Paquet « Fiches » : jour de la 1re révision (limite de nouvelles fiches par jour). */
+  introducedOn?: LocalDate;
 }
 
-export const cardId = (entryId: string) => `card-${entryId}`;
+export const cardId =(entryId: string) => `card-${entryId}`;
 
 /** Une ligne donne une carte si la règle est écrite (et la question n'est pas douteuse). */
 export const hasRule = (e: LogEntry) => !e.doubtful && e.rule.trim().length > 0;

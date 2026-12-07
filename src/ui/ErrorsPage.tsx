@@ -11,8 +11,11 @@ import type { Settings } from '../domain/settings';
 import { hm } from '../domain/today';
 import { LogEditor } from './LogEditor';
 import { startReviews } from './sessionActions';
+import { FichesTab } from './FichesViews';
+import { FICHES } from '../content/fiches';
+import { ficheCards } from '../domain/fiches';
 
-type Tab = 'revoir' | 'regles' | 'types' | 'refaire' | 'carnet';
+type Tab = 'revoir' | 'regles' | 'fiches' | 'types' | 'refaire' | 'carnet';
 
 export function ErrorsPage() {
   const [tab, setTab] = useState<Tab>('revoir');
@@ -53,13 +56,15 @@ export function ErrorsPage() {
       <div class="chips" role="tablist" aria-label="Carnet">
         {tabBtn('revoir', `À revoir (${due.length})`)}
         {tabBtn('regles', `Mes règles (${rulesDue})`)}
+        {tabBtn('fiches', `Fiches (${ficheCards(FICHES, extra.cards, today).due.length})`)}
         {tabBtn('types', 'Erreurs types')}
         {tabBtn('refaire', 'Refaire')}
         {tabBtn('carnet', `Carnet (${entries.length})${missing ? ` · ${missing} règle${missing > 1 ? 's' : ''} manquante${missing > 1 ? 's' : ''}` : ''}`)}
       </div>
       {tab === 'revoir' && <Review entries={entries} today={today} settings={settings} onChange={load} />}
       {tab === 'regles' && <RulesTab entries={entries} cards={extra.cards} today={today} settings={settings} onChange={() => void load()} />}
-      {tab === 'types' && <TypesTab entries={entries} drills={extra.drills} excluded={extra.excluded} today={today} />}
+      {tab === 'fiches' && <FichesTab cards={extra.cards} today={today} settings={settings} onChange={() => void load()} />}
+      {tab === 'types' &&<TypesTab entries={entries} drills={extra.drills} excluded={extra.excluded} today={today} />}
       {tab === 'refaire' && <RedoTab entries={entries} attempts={extra.attempts} excluded={extra.excluded} settings={settings} />}
       {tab === 'carnet' && <Notebook entries={entries} onChange={(x) => setEntries((l) => l!.map((y) => (y.id === x.id ? x : y)))} />}
     </div>

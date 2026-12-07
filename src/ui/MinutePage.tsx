@@ -40,7 +40,14 @@ import {
 } from '../domain/minute';
 import { levelDiff, statusOf, uuid, type Attempt } from '../domain/session';
 import type { Settings } from '../domain/settings';
-import { DRILL_LABEL, fmt, generateDrill, isRight, parseAnswer, regenerateDrill, type DrillQuestion } from '../gen/drill';
+import { DRILL_LABEL, fmt, generateDrill, isRight, parseAnswer, plainText, regenerateDrill, type DrillQuestion } from '../gen/drill';
+import { putLogEntry, setLogDoubtful, syncLogDb } from '../db/db';
+import { formatFr } from '../domain/dates';
+import { applyDrillReview, dueReviews, entryLabel, type LogEntry } from '../domain/log';
+import { minuteReviews } from '../domain/minute';
+import { ficheCards, type FicheCard } from '../domain/fiches';
+import { FICHES } from '../content/fiches';
+import { FicheCardView } from './FichesViews';
 import { generate, gradeGenerated, isComplete, regenerate, type GenResponse, type GeneratedQuestion } from '../gen/index';
 import { freshSeed } from '../gen/rng';
 import { refreshBadge } from './badge';
@@ -55,14 +62,33 @@ const focusOf = (): MinuteFocus => {
 
 type Item =
   | { kind: 'card'; ref: string; card: RuleCard }
+  | { kind: 'fiche'; ref: string; fc: FicheCard }
   | { kind: 'drill'; ref: string; q: DrillQuestion; why: string }
-  | { kind: 'gen'; ref: string; q: GeneratedQuestion };
+  | { kind: 'gen'; ref: string; q: GeneratedQuestion }
+  // Révision J+3 / J+10 due (décision du 7/12) : erreur de l'entraîneur ou question générée, rejouée à l'identique.
+  | { kind: 'review'; ref: string; entry: LogEntry; step: string; sub: 'drill'; q: DrillQuestion }
+  | { kind: 'review'; ref: string; entry: LogEntry; step: string; sub: 'gen'; q: GeneratedQuestion };
+
+/** Révision due rejouable (version du générateur toujours prise en charge), sinon null. */
+function reviewItem(r: { ref: string; entry: LogEntry; step: string }): Item | null {
+  try {
+    return r.ref.startsWith('gen:drill:')
+      ? { kind: 'review', ref: r.ref, entry: r.entry, step: r.step, sub: 'drill', q: regenerateDrill(r.ref) }
+      : { kind: 'review', ref: r.ref, entry: r.entry, step: r.step, sub: 'gen', q: regenerate(r.ref) };
+  } catch {
+    return null;
+  }
+}
 
 interface Ctx {
   /** Notion à renforcer (V2.3) quand l'entraîneur ou un générateur la couvre : visée en priorité. */
   target: { label: string; modules: DrillModule[] | null; gen: 'TA' | 'GI' | null } | null;
   settings: Settings;
   cards: RuleCard[];
+  /** Cartes « Fiches » dues. */
+  fiches: FicheCard[];
+  /** Révisions dues jouables ici (entraîneur, générées), dans l'ordre de « À revoir ». */
+  reviews: Array<{ ref: string; entry: LogEntry; step: string }>;
   drills: DrillRecord[];
   excluded: Set<string>;
   totals: { today: number; week: number };
@@ -102,6 +128,12 @@ export function MinutePage() {
         if (cur.kind === 'card') {
           const card = c.cards.find((x) => x.card.id === cur.ref);
           if (card) it = { kind: 'card', ref: cur.ref, card };
+        } else if (cur.kind === 'fiche') {
+          const fc = c.fiches.find((x) => x.fiche.id === cur.ref);
+          if (fc) it = { kind: 'fiche', ref: cur.ref, fc };
+        } else if (cur.kind === 'review') {
+          const r = c.reviews.find((x) => x.ref === cur.ref);
+          it = r ? reviewItem(r) : null; // révision faite entre-temps (autre appareil) : élément suivant
         } else if (cur.kind === 'drill') {
           const q = regenerateDrill(cur.ref);
           it = { kind: 'drill', ref: cur.ref, q, why: DRILL_LABEL[q.module] };
@@ -114,10 +146,20 @@ export function MinutePage() {
       }
     }
     if (!it) {
-      const kind: MinuteKind = nextKind(st, c.cards.length, focus.current);
-      if (kind === 'card' && c.cards.length) {
-        const card = c.cards[0]!;
-        it = { kind: 'card', ref: card.card.id, card };
+      const kind: MinuteKind = nextKind(st, c.cards.length, focus.current, c.fiches.length, c.reviews.length);
+      const card = c.cards[0];
+      const fc = c.fiches[0];
+      const rev = c.reviews[0];
+      it =
+        kind === 'card' && card
+          ? { kind: 'card', ref: card.card.id, card }
+          : kind === 'fiche' && fc
+            ? { kind: 'fiche', ref: fc.fiche.id, fc }
+            : kind === 'review' && rev
+              ? reviewItem(rev)
+              : null;
+      if (it) {
+        // carte, fiche ou révision due
       } else if (kind === 'gen') {
         const type = focus.current === 'ta' ? 'TA' : (c.target?.gen ?? st.nextGen);
         const q = generate(type, c.settings.genLevels[type] ?? 1, freshSeed());
@@ -175,7 +217,21 @@ export function MinutePage() {
     const mods = u && u.level !== 'generated' ? (VARIANT_MODULES[u.family] ?? null) : null;
     const gen = u?.level === 'generated' && (u.family === 'TA' || u.family === 'GI') ? (u.family as 'TA' | 'GI') : null;
     const target = u && (mods?.length || gen) ? { label: u.label, modules: mods?.length ? mods : null, gen } : null;
-    const c: Ctx = { target, settings, cards: ruleCards(entries, cards, today).due, drills, excluded, totals: minuteTotals(minutes, today), state };
+    // Révisions dues jouables ici : entraîneur et générées, pas les officielles (décision du 7/12) ; versions périmées écartées.
+    const reviews = minuteReviews(dueReviews(entries, today, settings))
+      .map((r) => ({ ref: r.ref, entry: r.entry, step: r.step }))
+      .filter((r) => reviewItem(r) !== null);
+    const c: Ctx = {
+      target,
+      settings,
+      cards: ruleCards(entries, cards, today).due,
+      fiches: ficheCards(FICHES, cards, today).due,
+      reviews,
+      drills,
+      excluded,
+      totals: minuteTotals(minutes, today),
+      state,
+    };
     await pick(c, resume);
   };
 
@@ -225,17 +281,32 @@ export function MinutePage() {
     await complete(secs);
   };
 
+  const answerFiche = async (knew: boolean) => {
+    if (item.kind !== 'fiche') return;
+    const secs = elapsed();
+    await putCard(await db(), reviewCard(item.fc.card, knew, todayLocal(new Date(), s.timeZone), s.cardIntervals));
+    await complete(secs);
+  };
+
+  /** Question de l'entraîneur affichée : calcul mental, ou révision due d'une erreur de l'entraîneur. */
+  const drillQ = item.kind === 'drill' ? item.q : item.kind === 'review' && item.sub === 'drill' ? item.q : null;
+  const genQ = item.kind === 'gen' ? item.q : item.kind === 'review' && item.sub === 'gen' ? item.q : null;
+  const isReview = item.kind === 'review';
+
   const submitDrill = async (skip = false) => {
-    if (item.kind !== 'drill' || fb) return;
+    if (!drillQ || fb) return;
     const x = skip ? Number.NaN : parseAnswer(input);
     if (!skip && !Number.isFinite(x)) return setFormat(true);
-    const q = item.q;
+    const q = drillQ;
     const seconds = Math.round(elapsed() * 10) / 10;
     const ok = !skip && isRight(q, x);
     const d = await db();
     const cur = await getSettings(d);
     const before = cur.drill.levels[q.module] ?? 1;
-    const progress = applyAnswer({ levels: cur.drill.levels, streaks: cur.drill.streaks }, q.module, ok, seconds, q.target);
+    // Révision : mêmes règles que dans une séance (niveau de l'entraîneur inchangé).
+    const progress = isReview
+      ? { levels: cur.drill.levels, streaks: cur.drill.streaks }
+      : applyAnswer({ levels: cur.drill.levels, streaks: cur.drill.streaks }, q.module, ok, seconds, q.target);
     const now = new Date();
     const rec: DrillRecord = {
       id: uuid(),
@@ -249,21 +320,26 @@ export function MinutePage() {
       correct: ok,
       seconds,
       target: q.target,
-      mode: 'minute',
+      mode: isReview ? 'review' : 'minute',
       runId: `minute:${localDateOf(now, s.timeZone)}`,
       retry: false,
       levelBefore: before,
       levelAfter: progress.levels[q.module] ?? before,
     };
     await addDrill(d, rec);
-    await saveSettings(d, { ...cur, drill: { ...cur.drill, ...progress } });
+    if (isReview) {
+      const info = { moduleLabel: DRILL_LABEL[q.module], sub: q.sub, question: plainText(q.text), expected: q.display };
+      for (const e of applyDrillReview(await getLogEntries(d), rec, info, now)) await putLogEntry(d, e, now);
+    } else {
+      await saveSettings(d, { ...cur, drill: { ...cur.drill, ...progress } });
+    }
     setFormat(false);
     setFb({ ok, seconds, record: rec });
   };
 
   const submitGen = async () => {
-    if (item.kind !== 'gen' || fb || !isComplete(item.q, genResp)) return;
-    const q = item.q;
+    if (!genQ || fb || !isComplete(genQ, genResp)) return;
+    const q = genQ;
     const seconds = Math.round(elapsed() * 10) / 10;
     const ok = gradeGenerated(q, genResp!);
     const target = s.targetSec[q.kind] ?? 135;
@@ -288,15 +364,19 @@ export function MinutePage() {
       type: q.kind,
       diff: levelDiff(q.level),
     };
-    await addAttempt(await db(), a);
+    const d = await db();
+    await addAttempt(d, a);
+    // Révision due : le carnet coche l'étape (juste) ou relance le cycle (raté), comme après une séance.
+    if (isReview) await syncLogDb(d, s);
     setFb({ ok, seconds, attemptId: a.id });
   };
 
   const markDoubtful = async () => {
     if (!fb) return;
-    if (item.kind === 'drill' && fb.record) await flagDrill(item.q, fb.record, fb.record.given);
-    if (item.kind === 'gen' && fb.attemptId)
-      await flagGenerated({ q: item.q, sessionId: `minute:${todayLocal(new Date(), s.timeZone)}`, index: 0, attemptId: fb.attemptId, response: genResp });
+    if (drillQ && fb.record) await flagDrill(drillQ, fb.record, fb.record.given);
+    if (genQ && fb.attemptId)
+      await flagGenerated({ q: genQ, sessionId: `minute:${todayLocal(new Date(), s.timeZone)}`, index: 0, attemptId: fb.attemptId, response: genResp });
+    if (isReview && genQ && fb.attemptId) await setLogDoubtful(await db(), fb.attemptId, true);
     setFlagged(true);
   };
 
@@ -345,17 +425,27 @@ export function MinutePage() {
         </section>
       )}
 
-      {item.kind === 'drill' && (
+      {item.kind === 'fiche' && <FicheCardView key={item.ref} fc={item.fc} header={`Fiches · carte due · ${item.fc.fiche.id} · boîte ${item.fc.card.box}`} onAnswer={answerFiche} />}
+
+      {item.kind === 'review' && (
+        <p class="small notice" data-testid="minute-review">
+          Révision {item.step} due · {entryLabel(item.entry)} · erreur du {formatFr(item.entry.date, false)}. Juste : étape cochée ; raté : cycle relancé.
+        </p>
+      )}
+
+      {drillQ && (
         <section class="card" data-testid="minute-drill">
-          <p class="small muted">Calcul mental · {item.why} · niveau {item.q.level}/5 · cible {item.q.target} s</p>
-          <p class={`drill-q ${item.q.long ? 'long' : ''}`} data-testid="drill-q" data-drill-id={item.q.id}>
-            <MathText text={item.q.text} />
+          <p class="small muted">
+            {item.kind === 'drill' ? `Calcul mental · ${item.why}` : 'Entraîneur · rejouée depuis sa graine'} · niveau {drillQ.level}/5 · cible {drillQ.target} s
           </p>
-          {item.q.hint && <p class="small muted">({item.q.hint})</p>}
+          <p class={`drill-q ${drillQ.long ? 'long' : ''}`} data-testid="drill-q" data-drill-id={drillQ.id}>
+            <MathText text={drillQ.text} />
+          </p>
+          {drillQ.hint && <p class="small muted">({drillQ.hint})</p>}
           {fb && (
             <div class={`report ${fb.ok ? 'ok' : 'ko'}`} data-testid="drill-feedback">
-              <strong>{fb.ok ? 'Juste' : 'Faux'}</strong> — réponse : <strong>{item.q.display}</strong> · {fmt(fb.seconds)} s
-              <p class="drill-exp">{item.q.explanation}</p>
+              <strong>{fb.ok ? 'Juste' : 'Faux'}</strong> — réponse : <strong>{drillQ.display}</strong> · {fmt(fb.seconds)} s
+              <p class="drill-exp">{drillQ.explanation}</p>
             </div>
           )}
           <form
@@ -379,7 +469,8 @@ export function MinutePage() {
             />
             {format && <p class="small ko-text">Format non reconnu. Exemples : 37.5 · 37,5 · 3/8 · −12</p>}
             <div class="answer-actions">
-              {!fb && (
+              {/* En révision, « Passer » relancerait le cycle : on sort plutôt (rien n'est perdu). */}
+              {!fb && !isReview && (
                 <button type="button" class="btn" onClick={() => void submitDrill(true)}>
                   Passer
                 </button>
@@ -392,17 +483,20 @@ export function MinutePage() {
         </section>
       )}
 
-      {item.kind === 'gen' && (
+      {genQ && (
         <section class="card" data-testid="minute-gen">
-          <p class="small muted">Question générée · {item.q.kind} · niveau {item.q.level}</p>
-          <GenView key={item.ref} q={item.q} response={genResp} onChange={(fn) => setGenResp((prev) => fn(prev))} feedback={!!fb} />
+          <p class="small muted">
+            Question générée · {genQ.kind} · niveau {genQ.level}
+            {isReview ? ' · rejouée à l’identique' : ''}
+          </p>
+          <GenView key={item.ref} q={genQ} response={genResp} onChange={(fn) => setGenResp((prev) => fn(prev))} feedback={!!fb} />
           <div class="answer-actions">
             {fb ? (
               <button class="btn primary grow" data-testid="minute-go" onClick={() => void complete(fb.seconds)}>
                 Suivante
               </button>
             ) : (
-              <button class="btn primary grow" data-testid="minute-go" disabled={!isComplete(item.q, genResp)} onClick={() => void submitGen()}>
+              <button class="btn primary grow" data-testid="minute-go" disabled={!isComplete(genQ, genResp)} onClick={() => void submitGen()}>
                 Valider
               </button>
             )}
@@ -410,7 +504,7 @@ export function MinutePage() {
         </section>
       )}
 
-      {fb && (item.kind === 'drill' || item.kind === 'gen') &&
+      {fb && (drillQ || genQ) &&
         (flagged ? (
           <p class="small notice">Marquée douteuse : exclue des statistiques et du niveau.</p>
         ) : (

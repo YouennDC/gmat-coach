@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { afterItem, emptyMinuteState, minuteTotals, minutesLabel, nextKind, weakestModule, type MinuteRecord } from '../src/domain/minute';
+import { afterItem, emptyMinuteState, minuteReviews, minuteTotals, minutesLabel, nextKind, weakestModule, type MinuteRecord } from '../src/domain/minute';
 import type { DrillRecord } from '../src/domain/drills';
 import { emptyData, mergeData } from '../src/domain/backup';
 
@@ -44,6 +44,29 @@ describe('mode Minute : ordre de choix', () => {
     expect(nextKind(s, 1, 'regles')).toBe('card');
     expect(nextKind(s, 0, 'regles')).toBe('drill');
     expect(nextKind(emptyMinuteState(), 4, 'ta')).toBe('gen');
+  });
+
+  it('décision du 7/12 : Mes règles → Fiches → révisions dues jouables → calcul mental → générée', () => {
+    const s = emptyMinuteState();
+    expect(nextKind(s, 1, null, 3, 2)).toBe('card');
+    expect(nextKind(s, 0, null, 3, 2)).toBe('fiche');
+    expect(nextKind(s, 0, null, 0, 2)).toBe('review');
+    expect(nextKind(s, 0, null, 0, 0)).toBe('drill');
+    expect(nextKind({ ...s, drillsInARow: 3 }, 0, null, 0, 0)).toBe('gen');
+    // Raccourcis : « Mes règles » = cartes (règles puis fiches) puis calcul ; « Calcul 2 min » et « Une TA » inchangés.
+    expect(nextKind(s, 0, 'regles', 2, 5)).toBe('fiche');
+    expect(nextKind(s, 0, 'regles', 0, 5)).toBe('drill');
+    expect(nextKind(s, 4, 'calc', 4, 4)).toBe('drill');
+    expect(nextKind(s, 4, 'ta', 4, 4)).toBe('gen');
+    // Une fiche ou une révision ne compte pas dans la série de calculs.
+    expect(afterItem({ ...s, drillsInARow: 2 }, 'review').drillsInARow).toBe(2);
+    expect(afterItem({ ...s, drillsInARow: 2 }, 'fiche').drillsInARow).toBe(2);
+  });
+
+  it('révisions jouables dans le mode Minute : entraîneur et générées seulement, sans doublon, dans l’ordre', () => {
+    const e = (ref: string, questionId = ref) => ({ entry: { ref, questionId } });
+    const due = [e('og:620'), e('', 'gen:drill:stat:1:2:5'), e('gen:ta:1:2:9'), e('', 'trainer-x'), e('', 'gen:drill:stat:1:2:5'), e('vr:239')];
+    expect(minuteReviews(due).map((r) => r.ref)).toEqual(['gen:drill:stat:1:2:5', 'gen:ta:1:2:9']);
   });
 
   it('module le plus faible : taux d’erreur sur 14 jours, au moins 5 réponses ; sinon rotation', () => {

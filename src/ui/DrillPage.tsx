@@ -29,6 +29,7 @@ import { DRILL_LABEL, DRILL_MODULES, fmt, generateDrill, isRight, parseAnswer, p
 import { freshSeed } from '../gen/rng';
 import { flagDrill } from './flagActions';
 import { generateDrillForOps } from '../gen/variants';
+import { FICHES } from '../content/fiches';
 import type { DrillSpec } from '../gen/drill';
 import { useWakeLock } from './useWakeLock';
 
@@ -97,6 +98,8 @@ export function DrillPage({ onExit }: { onExit: () => void }) {
   /** « Refaire » (V2.2a) : modules imposés par le lien (#/seance/entraineur?modules=pct,frac), sans toucher aux réglages. */
   const [forced] = useState(forcedModules);
   const [ops] = useState(forcedOps);
+  // Ouvert depuis une fiche méthode (« S'entraîner ») : #/seance/entraineur?modules=num&ops=divisors&fiche=F03
+  const [fiche] = useState(() => FICHES.find((f) => f.id === /[?&]fiche=(F\d{2})/.exec(location.hash)?.[1]) ?? null);
   useWakeLock(!!run);
 
   const load = async () => {
@@ -140,12 +143,16 @@ export function DrillPage({ onExit }: { onExit: () => void }) {
     let q = generateDrill(m, s.drill.levels[m] ?? 1, freshSeed())!;
     if (ops) {
       // Piège ciblé : un sous-type imposé, dans le module tiré, sinon dans un autre module imposé qui l'a.
+      // Sous-type absent au niveau courant (ex. reste d'une puissance : niveau 3 et plus) : niveau le plus proche.
       const order = [m, ...(forced ?? s.drill.selected).filter((x) => x !== m)];
-      for (const mod of order) {
-        const v = generateDrillForOps(mod, s.drill.levels[mod] ?? 1, ops, 200);
-        if (v) {
-          q = v;
-          break;
+      search: for (const mod of order) {
+        const L0 = s.drill.levels[mod] ?? 1;
+        for (const L of [L0, ...[1, 2, 3, 4, 5].filter((x) => x !== L0).sort((a, b) => Math.abs(a - L0) - Math.abs(b - L0) || b - a)]) {
+          const v = generateDrillForOps(mod, L, ops, 200);
+          if (v) {
+            q = v;
+            break search;
+          }
         }
       }
     }
@@ -432,8 +439,9 @@ export function DrillPage({ onExit }: { onExit: () => void }) {
         <h2>Calcul mental (entraîneur)</h2>
         {forced && (
           <p class="small notice" data-testid="drill-forced">
-            Variantes : {forced.map((m) => DRILL_LABEL[m]).join(' + ')} seulement{ops ? ` (piège ciblé : ${ops.join(', ')})` : ''}, pour cette séance (tes modules cochés ne
-            changent pas).{' '}
+            {fiche ? `Fiche ${fiche.id} · ${fiche.title} : ` : 'Variantes : '}
+            {forced.map((m) => DRILL_LABEL[m]).join(' + ')} seulement{ops ? ` (${fiche ? 'sous-type ciblé' : 'piège ciblé'} : ${ops.join(', ')})` : ''}, pour cette
+            séance (tes modules cochés ne changent pas).{' '}
             <a href="#/seance/entraineur">Tous mes modules</a>
           </p>
         )}

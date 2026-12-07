@@ -332,6 +332,48 @@ code {
   background: color-mix(in srgb, var(--warn) 8%, var(--surface));
 }
 
+/* Fiches méthode (Erreurs › Fiches) : liste repliable, lisible à 320 px et en Split View. */
+.fiche-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.fiche > summary {
+  min-height: 44px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 4px;
+  cursor: pointer;
+}
+
+.fiche-body {
+  overflow-wrap: anywhere;
+}
+
+.fiche-body ul,
+.fiche-body ol,
+.rule-card ul,
+.rule-card ol {
+  padding-left: 20px;
+  margin: 4px 0;
+}
+
+.fiche-h {
+  margin: 12px 0 4px;
+  font-size: 0.95rem;
+}
+
+.fiche-trap {
+  padding: 8px 10px;
+  border: 1px solid var(--warn);
+  background: color-mix(in srgb, var(--warn) 8%, var(--surface));
+  border-radius: var(--radius);
+}
+
 /* Message bref de l'App (« Rien à lancer : … ») : visible sans défiler, fermé d'un geste. */
 .app-notice {
   position: sticky;

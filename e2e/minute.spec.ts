@@ -15,15 +15,23 @@ async function importPack(page: Page) {
   await expect(page.getByTestId('pack-report')).toContainText('Import réussi');
 }
 
-/** Répond juste à l'élément affiché du mode Minute (calcul ou question générée) ; renvoie son type. */
-async function answerItem(page: Page): Promise<'drill' | 'gen'> {
+/** Répond juste à l'élément affiché du mode Minute (carte « Fiches », calcul ou question générée) ; renvoie son type. */
+async function answerItem(page: Page): Promise<'fiche' | 'drill' | 'gen'> {
   const drill = page.getByTestId('minute-drill');
   const gen = page.getByTestId('minute-gen');
+  const fiche = page.getByTestId('fiche-card');
   // Attendre l'élément suivant (plus aucune correction affichée).
   await expect(page.getByTestId('drill-feedback')).toHaveCount(0);
   await expect(page.getByTestId('gen-feedback')).toHaveCount(0);
-  await expect(drill.or(gen)).toBeVisible();
+  await expect(drill.or(gen).or(fiche)).toBeVisible();
   await page.clock.runFor(15_000); // 15 s passées sur l'élément (compteur de minutes)
+  if (await fiche.count()) {
+    const id = await fiche.getAttribute('data-fiche');
+    await page.getByTestId('fiche-show').tap();
+    await page.getByRole('button', { name: 'Je savais' }).tap();
+    await expect(page.locator(`[data-testid="fiche-card"][data-fiche="${id}"]`)).toHaveCount(0);
+    return 'fiche';
+  }
   if (await drill.count()) {
     const d = regenerateDrill((await page.getByTestId('drill-q').getAttribute('data-drill-id'))!);
     await page.getByTestId('drill-input').fill(Number.isInteger(d.answer) ? String(d.answer) : d.answer.toFixed(4));
@@ -45,7 +53,7 @@ async function answerItem(page: Page): Promise<'drill' | 'gen'> {
   return 'gen';
 }
 
-test('« 2 min » : 3 calculs puis 1 TA, minutes comptées à part ; sortie et reprise au même élément ; 320 px', async ({ page }) => {
+test('« 2 min » : cartes « Fiches » du jour, puis 3 calculs et 1 TA, minutes comptées à part ; sortie et reprise au même élément ; 320 px', async ({ page }) => {
   await page.clock.install({ time: at('2026-12-03T18:00:00+01:00') });
   await page.setViewportSize({ width: 320, height: 760 });
   await importPack(page);
@@ -54,8 +62,9 @@ test('« 2 min » : 3 calculs puis 1 TA, minutes comptées à part ; sortie et r
   await page.getByTestId('minute-start').tap();
   await expect(page.getByRole('heading', { name: 'Mode Minute' })).toBeVisible();
   const kinds: string[] = [];
-  for (let i = 0; i < 4; i++) kinds.push(await answerItem(page));
-  expect(kinds).toEqual(['drill', 'drill', 'drill', 'gen']);
+  for (let i = 0; i < 9; i++) kinds.push(await answerItem(page));
+  // Décision du 7/12 : cartes « Fiches » dues (5 nouvelles le 1er jour) avant le calcul mental.
+  expect(kinds).toEqual(['fiche', 'fiche', 'fiche', 'fiche', 'fiche', 'drill', 'drill', 'drill', 'gen']);
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow).toBeLessThanOrEqual(0);
 
@@ -93,7 +102,8 @@ test('carte « Mes règles » due d’abord, puis le calcul ; raccourcis Calcul,
   await page.getByRole('button', { name: 'Voir ma règle' }).tap();
   await expect(page.getByTestId('minute-card')).toContainText('Écrire le coefficient');
   await page.getByRole('button', { name: 'Je savais' }).tap();
-  await expect(page.getByTestId('minute-drill')).toBeVisible(); // plus de carte due : calcul
+  // Plus de carte « Mes règles » : les cartes « Fiches » dues (décision du 7/12), puis le calcul.
+  await expect(page.getByTestId('fiche-card')).toBeVisible();
 
   await page.goto('./#/minute/ta');
   await expect(page.getByTestId('minute-gen')).toContainText('TA');
