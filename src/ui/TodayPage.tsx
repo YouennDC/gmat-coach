@@ -16,7 +16,7 @@ import { decideCuts, markItemDone, parseRef, type CutProposal } from '../domain/
 import { buildToday, hm, withRecommendations, type TodayItem, type TodayView } from '../domain/today';
 import { refLabel } from '../domain/books';
 import { usePlan } from './usePlan';
-import { resumeSession, startGeneratedSession, startSession } from './sessionActions';
+import { resumeSession, startGeneratedSession, startReviews, startSession } from './sessionActions';
 import type { GenType } from '../gen/index';
 import { InstallCard } from './InstallCard';
 import { daysBetween, localDateOf } from '../domain/dates';
@@ -209,13 +209,18 @@ export function TodayPage() {
               item={it}
               onStart={
                 it.kind === 'reviews' && it.reviews?.fit.length
-                  ? () => void startSession({ refs: [...new Set(it.reviews!.fit.map((d) => d.entry.ref))], label: 'Révisions J+3 / J+10', review: true })
+                  ? () => void startReviews(it.reviews!.fit)
                   : it.kind === 'renfort' && it.renfort && !it.done
                   ? () => {
                       const r = it.renfort!;
                       if (r.gen) void startGeneratedSession({ types: [r.gen.type as GenType], count: r.gen.count, label: `Renfort : ${r.unit.label}` });
                       else if (r.drillModules) location.hash = `#/seance/entraineur?modules=${r.drillModules.join(',')}`;
-                      else void startSession({ refs: r.refs, label: `Renfort : ${r.unit.label}` });
+                      else
+                        void startSession({
+                          refs: r.refs,
+                          label: `Renfort : ${r.unit.label}`,
+                          emptyReason: `Rien à lancer : plus de question non faite sur « ${r.unit.label} » à ce niveau.`,
+                        });
                     }
                   : it.kind === 'calc' && !it.done
                   ? () => (location.hash = '#/minute/calc')
@@ -230,7 +235,12 @@ export function TodayPage() {
                   : it.session?.refs?.length && !it.done
                   ? () => {
                       const refs = it.session!.refs!.filter((r) => !ctx.done.has(canonical(r)));
-                      void startSession({ refs, label: it.session!.label, planSessionId: it.session!.id });
+                      void startSession({
+                        refs,
+                        label: it.session!.label,
+                        planSessionId: it.session!.id,
+                        emptyReason: 'Rien à lancer : toutes les questions de cette séance sont déjà faites. Marque-la faite dans le Plan si besoin.',
+                      });
                     }
                   : undefined
               }

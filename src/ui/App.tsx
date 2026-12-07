@@ -13,6 +13,7 @@ import { ErrorsPage } from './ErrorsPage';
 import { SessionPage } from './SessionPage';
 import { TodayPage } from './TodayPage';
 import { UpdateBanner } from './UpdateBanner';
+import { NoticeBanner } from './NoticeBanner';
 
 const PLACEHOLDER: Record<TabId, { title: string; text: string }> = {
   aujourdhui: {
@@ -61,6 +62,7 @@ export function App() {
       <UpdateBanner />
       <main class="content" id="main" aria-labelledby="page-title">
         <h1 id="page-title">{minute ? 'Mode Minute' : page.title}</h1>
+        <NoticeBanner />
         {page.text && <p class="muted">{page.text}</p>}
         {minute && <MinutePage key={minute} />}
         {tab === 'aujourdhui' && !minute && <TodayPage />}

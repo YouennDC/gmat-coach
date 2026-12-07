@@ -2,7 +2,9 @@ import { db, getActiveSession, getSettings, saveSession } from '../db/db';
 import { today } from '../domain/dates';
 import { uuid, type SessionRecord } from '../domain/session';
 import { isBlocked } from '../domain/schedule';
-import { composeGenerated, type GenType } from '../gen/index';
+import { composeGenerated, regenerate, type GenType } from '../gen/index';
+import { regenerateDrill } from '../gen/drill';
+import { reviewPlan, type DueReview } from '../domain/log';
 
 export type CorrectionMode = SessionRecord['mode'];
 
@@ -35,11 +37,27 @@ export async function startSession(opts: {
   planSessionId?: string;
   mode?: CorrectionMode;
   review?: boolean;
+  /** Message si rien ne peut être lancé (sinon un message générique) : un bouton n'est jamais sans effet. */
+  emptyReason?: string;
 }): Promise<boolean> {
   // Garde-fou central : une question bloquée n'entre dans aucune séance (plan, composée, révision).
-  // Lignes de l'entraîneur (référence vide ou « gen:drill: ») : révision cochée à la main, jamais rejouée ici.
-  opts = { ...opts, refs: opts.refs.filter((r) => r && !r.startsWith('gen:drill:') && !isBlocked(r)) };
-  if (!opts.refs.length) return false;
+  const asked = opts.refs.filter(Boolean);
+  const unblocked = asked.filter((r) => !isBlocked(r));
+  // Questions générées ou de l'entraîneur : rejouées depuis leur identifiant ; une version périmée est écartée.
+  const refs = unblocked.filter(replayable);
+  const stale = unblocked.length - refs.length;
+  opts = { ...opts, refs };
+  if (!refs.length) {
+    notify(
+      stale
+        ? `Rien à lancer : ${stale > 1 ? `les ${stale} questions viennent` : 'la question vient'} d’une version antérieure du générateur et ne se rejoue plus à l’identique. Coche la révision à la main.`
+        : asked.length
+          ? `Rien à lancer : ${asked.length > 1 ? `les ${asked.length} questions sont bloquées` : 'la question est bloquée'} en attente d’une décision sur le corrigé.`
+          : (opts.emptyReason ?? 'Rien à lancer : aucune question ne correspond.'),
+    );
+    return false;
+  }
+  if (stale) notify(`${stale} question${stale > 1 ? 's' : ''} d’une version antérieure du générateur écartée${stale > 1 ? 's' : ''} (à cocher à la main).`);
   const d = await db();
   const current = await getActiveSession(d);
   if (current) {
@@ -93,6 +111,41 @@ export async function startGeneratedSession(opts: {
     mode: opts.mode,
   });
 }
+
+/**
+ * Lanceur unique des révisions J+3 / J+10 (Erreurs › À revoir, Aujourd'hui) : officielles, générées et
+ * entraîneur dans une seule séance, dans l'ordre de « À revoir ». Les lignes sans question rejouable
+ * (entraîneur importé du CSV) se cochent à la main : on le dit.
+ */
+export async function startReviews(due: Array<Pick<DueReview, 'entry'>>): Promise<boolean> {
+  const { refs, manual } = reviewPlan(due);
+  const handOnly = `${manual} révision${manual > 1 ? 's' : ''} sans question rejouable (ligne de l’entraîneur importée du carnet Sheet) : coche-la${manual > 1 ? 's' : ''} à la main avec « Marquer … fait ».`;
+  if (!refs.length) {
+    notify(manual ? `Rien à rejouer. ${handOnly}` : 'Aucune révision due.');
+    return false;
+  }
+  const ok = await startSession({ refs, label: 'Révisions J+3 / J+10', review: true });
+  if (ok && manual) notify(handOnly);
+  return ok;
+}
+
+/** Question générée ou de l'entraîneur : se rejoue-t-elle depuis son identifiant ? (Livres : toujours.) */
+function replayable(ref: string): boolean {
+  if (!ref.startsWith('gen:')) return true;
+  try {
+    if (ref.startsWith('gen:drill:')) regenerateDrill(ref);
+    else regenerate(ref);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Message bref affiché en haut de l'écran (bandeau de l'App) : pourquoi rien ne s'est lancé, etc. */
+export function notify(message: string): void {
+  window.dispatchEvent(new CustomEvent<string>(NOTICE_EVENT, { detail: message }));
+}
+export const NOTICE_EVENT = 'gmat-coach:notice';
 
 /** Reprend la séance en pause et ouvre l'onglet Séance. */
 export async function resumeSession(rec: SessionRecord): Promise<void> {

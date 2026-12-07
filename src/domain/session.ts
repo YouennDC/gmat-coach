@@ -6,6 +6,8 @@ import { type LocalDate } from './dates.ts';
 import { canonical, isBlocked, parseRef, type CatalogQ } from './schedule.ts';
 import type { Settings } from './settings.ts';
 import { parseGenRef } from '../gen/index.ts';
+import { parseDrillRef } from '../gen/drill.ts';
+import type { DrillRecord } from './drills.ts';
 import type { GenResponse } from '../gen/types.ts';
 
 // ---------------------------------------------------------------------------
@@ -68,8 +70,11 @@ export interface SessionAnswer {
   answer: AnswerKey | null;
   tpa?: { col1: boolean; col2: boolean };
   response?: GenResponse;
+  /** Question de l'entraîneur rejouée en révision : réponse tapée (la réponse est un DrillRecord, pas une tentative). */
+  drill?: { given: string; correct: boolean };
   guessed: boolean;
   seconds: number;
+  /** Tentative (ou, pour l'entraîneur, DrillRecord) enregistrée pour cette réponse. */
   attemptId: string;
 }
 
@@ -169,6 +174,7 @@ export function targetFor(refs: string[], index: number, settings: Settings, pas
 export function typeOf(ref: string): QType {
   const g = parseGenRef(ref);
   if (g) return g.type;
+  if (parseDrillRef(ref)) return 'PS'; // entraîneur : calcul (Quant), révision J+3 / J+10
   const { book, n } = parseRef(ref);
   const r = rangeOf(book, n);
   if (!r) throw new Error(`Référence hors livre : ${ref}`);
@@ -179,7 +185,7 @@ export function typeOf(ref: string): QType {
 export const levelDiff = (level: number): Diff => (level <= 2 ? 'E' : level === 3 ? 'M' : 'H');
 
 export function diffOf(ref: string): Diff {
-  const g = parseGenRef(ref);
+  const g = parseGenRef(ref) ?? parseDrillRef(ref);
   if (g) return levelDiff(g.level);
   const { book, n } = parseRef(ref);
   return rangeOf(book, n)!.diff;
@@ -355,6 +361,33 @@ function worstFamily(attempts: Attempt[], familyOf: (id: string) => string | und
   for (const [f, x] of m) if (!best || x.wrong > best[1]) best = [f, x.wrong];
   return best && best[1] > 0 ? best[0] : undefined;
 }
+
+/**
+ * Réponse de l'entraîneur rejouée en révision, vue comme une tentative pour le score et le détail de la
+ * séance seulement (jamais enregistrée comme tentative : hors faiblesses, hors 70/50, hors plan).
+ */
+export function drillAsAttempt(r: Pick<DrillRecord, 'id' | 'ref' | 'at' | 'localDate' | 'correct' | 'seconds' | 'target' | 'level'>, sessionId: string): Attempt {
+  return {
+    id: r.id,
+    questionId: r.ref,
+    ref: r.ref,
+    sessionId,
+    at: r.at,
+    localDate: r.localDate,
+    answer: null,
+    correct: r.correct,
+    guessed: false,
+    seconds: r.seconds,
+    targetSec: r.target,
+    status: statusOf(r.correct, false, r.seconds, r.target),
+    type: 'PS',
+    diff: levelDiff(r.level),
+    source: 'generated',
+    level: r.level,
+  };
+}
+
+export const isDrillRef = (ref: string): boolean => ref.startsWith('gen:drill:');
 
 export function summarize(attempts: Attempt[]): Omit<SessionResult, 'advice' | 'groups'> {
   const n = attempts.length;

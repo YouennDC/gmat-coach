@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { localDateOf } from '../src/domain/dates';
 import {
+  applyDrillReview,
+  entryFromDrill,
+  reviewPlan,
+  reviewRef,
   dueReviews,
   entryFromAttempt,
   fitReviews,
@@ -200,5 +204,62 @@ describe('correction / règle', () => {
     expect(missingRule({ cause: 'Piège', rule: 'Tester x = 0' })).toBe(false);
     expect(missingRule({ cause: 'Lecture', rule: '' })).toBe(false);
     expect(missingRule({ cause: null, rule: '' })).toBe(false);
+  });
+});
+
+describe('révisions des erreurs de l’entraîneur (bug du 7/12 : « Refaire » sans effet)', () => {
+  const DRILL = 'gen:drill:stat:1:2:12345';
+  const INFO = { moduleLabel: 'Statistiques', sub: 'Median', question: 'Median of 1, 5, 9', expected: '5' };
+  // Erreur envoyée « Au carnet » le 3 déc. : référence vide, graine dans questionId.
+  const drillEntry = (over: Partial<LogEntry> = {}): LogEntry => ({
+    ...entryFromDrill({ id: 'd0', ref: DRILL, localDate: '2026-12-03', seconds: 20, given: '4' }, INFO, NOW),
+    ...over,
+  });
+  const rec = (localDate: string, correct: boolean, id = 'd1') => ({ id, ref: DRILL, localDate, seconds: 12, given: correct ? '5' : '4', correct });
+
+  it('question à rejouer : la référence, sinon la graine de l’entraîneur ; rien pour une ligne CSV sans graine', () => {
+    expect(reviewRef({ ref: 'og:620', questionId: 'og:620' })).toBe('og:620');
+    expect(reviewRef({ ref: 'gen:ta:1:2:99', questionId: 'gen:ta:1:2:99' })).toBe('gen:ta:1:2:99');
+    expect(reviewRef(drillEntry())).toBe(DRILL);
+    expect(reviewRef({ ref: '', questionId: 'trainer-abc123' })).toBeNull();
+  });
+
+  it('séance mixte : ordre de « À revoir », sans doublon, lignes sans graine comptées à part', () => {
+    const due = [
+      { entry: { ref: 'og:620', questionId: 'og:620' } },
+      { entry: drillEntry() },
+      { entry: { ref: '', questionId: 'trainer-x' } },
+      { entry: { ref: 'gen:ta:1:2:99', questionId: 'gen:ta:1:2:99' } },
+      { entry: drillEntry({ id: 'log-other' }) },
+    ] as never[];
+    expect(reviewPlan(due)).toEqual({ refs: ['og:620', DRILL, 'gen:ta:1:2:99'], manual: 1 });
+  });
+
+  it('juste le jour J+3 → J+3 cochée (« redo »), sans nouvelle ligne', () => {
+    const out = applyDrillReview([drillEntry()], rec('2026-12-06', true), INFO, NOW);
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ id: 'log-d0', j3DoneAt: '2026-12-06', j3By: 'redo' });
+  });
+
+  it('juste mais trop tôt → rien ne change ; juste à J+10 → J+10 cochée', () => {
+    expect(applyDrillReview([drillEntry()], rec('2026-12-05', true), INFO, NOW)).toEqual([]);
+    const afterJ3 = drillEntry({ j3DoneAt: '2026-12-06', j3By: 'redo' });
+    expect(applyDrillReview([afterJ3], rec('2026-12-12', true), INFO, NOW)).toEqual([]); // J+10 = 13 déc.
+    expect(applyDrillReview([afterJ3], rec('2026-12-13', true), INFO, NOW)[0]).toMatchObject({ j10DoneAt: '2026-12-13', j10By: 'redo' });
+  });
+
+  it('ratée → ligne relancée (supersededBy) + nouvelle ligne datée du jour, cycle J+3 / J+10 depuis ce jour', () => {
+    const out = applyDrillReview([drillEntry()], rec('2026-12-07', false, 'd9'), INFO, NOW);
+    expect(out).toHaveLength(2);
+    expect(out[0]).toMatchObject({ id: 'log-d0', supersededBy: 'log-d9', supersededOn: '2026-12-07' });
+    expect(out[1]).toMatchObject({ id: 'log-d9', questionId: DRILL, ref: '', book: 'Entraîneur', date: '2026-12-07', result: 'Faux' });
+    expect(pending(out[0]!)).toBeNull();
+    expect(pending(out[1]!)).toEqual({ step: 'J+3', due: '2026-12-10' });
+  });
+
+  it('aucune ligne en attente sur cette question → rien (les erreurs de l’entraîneur ne vont pas d’elles-mêmes au carnet)', () => {
+    const done = drillEntry({ j3DoneAt: '2026-12-06', j10DoneAt: '2026-12-13' });
+    expect(applyDrillReview([done], rec('2026-12-20', false), INFO, NOW)).toEqual([]);
+    expect(applyDrillReview([], rec('2026-12-20', false), INFO, NOW)).toEqual([]);
   });
 });

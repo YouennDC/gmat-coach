@@ -332,6 +332,22 @@ code {
   background: color-mix(in srgb, var(--warn) 8%, var(--surface));
 }
 
+/* Message bref de l'App (« Rien à lancer : … ») : visible sans défiler, fermé d'un geste. */
+.app-notice {
+  position: sticky;
+  top: 8px;
+  z-index: 5;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.app-notice p {
+  margin: 0;
+}
+
 .todo {
   list-style: none;
   margin: 12px 0 0;

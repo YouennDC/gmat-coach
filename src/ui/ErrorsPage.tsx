@@ -10,7 +10,7 @@ import { CAUSES, dueReviews, entryLabel, missingRule, tickStep, upcomingReviews,
 import type { Settings } from '../domain/settings';
 import { hm } from '../domain/today';
 import { LogEditor } from './LogEditor';
-import { startSession } from './sessionActions';
+import { startReviews } from './sessionActions';
 
 type Tab = 'revoir' | 'regles' | 'types' | 'refaire' | 'carnet';
 
@@ -80,9 +80,8 @@ function Review({ entries, today, settings, onChange }: { entries: LogEntry[]; t
           </p>
           <button
             class="btn primary wide"
-            onClick={() =>
-              void startSession({ refs: [...new Set(due.map((d) => d.entry.ref))], label: 'Révisions J+3 / J+10', review: true })
-            }
+            data-testid="review-start"
+            onClick={() => void startReviews(due)}
           >
             Refaire les {due.length} question{due.length > 1 ? 's' : ''}
           </button>

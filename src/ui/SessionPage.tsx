@@ -40,9 +40,12 @@ import {
 import { GenView } from './GenView';
 import { flagGenerated, unflag } from './flagActions';
 import { DrillPage } from './DrillPage';
+import { addDrill, getDrills, putLogEntry } from '../db/db';
 import { RulesBrief } from './LearningViews';
 import { pickRules, type RuleCard } from '../domain/learning';
-import { DRILL_MODULES } from '../gen/drill';
+import { DRILL_LABEL, DRILL_MODULES, isRight, parseAnswer, parseDrillRef, plainText, regenerateDrill, type DrillQuestion } from '../gen/drill';
+import type { DrillRecord } from '../domain/drills';
+import { MathText } from './DrillPage';
 import { excludedIds, type Flag } from '../domain/flags';
 import { markItemDone } from '../domain/schedule';
 import { BOOKS, DIFFS, TYPES, refLabel, type AnswerKey, type BookId, type Diff, type QType } from '../domain/books';
@@ -54,6 +57,8 @@ import {
   adviseGenerators,
   adviseRule,
   composeSession,
+  drillAsAttempt,
+  isDrillRef,
   genGroupsOf,
   isGenerated,
   diffOf,
@@ -76,7 +81,7 @@ import {
 import type { Settings } from '../domain/settings';
 import { Calculator } from './Calculator';
 import { LogEditor } from './LogEditor';
-import { missingRule, type LogEntry } from '../domain/log';
+import { applyDrillReview, missingRule, type LogEntry } from '../domain/log';
 import { abandonSession, preferredMode, rememberMode, resumeSession, startGeneratedSession, startSession, type CorrectionMode } from './sessionActions';
 import { useWakeLock } from './useWakeLock';
 
@@ -379,6 +384,8 @@ interface QInfo {
   q?: StoredQuestion;
   /** Question générée par le code (TA, GI), régénérée depuis son identifiant. */
   gen?: GeneratedQuestion;
+  /** Question de l'entraîneur rejouée depuis sa graine (révision J+3 / J+10 d'une erreur « Au carnet »). */
+  drill?: DrillQuestion;
   key: AnswerKey | null;
   type: QType;
   passage?: string;
@@ -394,6 +401,9 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
   // Réponse en cours à une question générée, rattachée à l'identifiant de SA question : au passage à la
   // question suivante, une réponse de la question précédente n'est jamais réutilisée.
   const [genState, setGenState] = useState<{ ref: string; r: GenResponse } | null>(null);
+  /** Réponse tapée à une question de l'entraîneur, et format non reconnu. */
+  const [drillIn, setDrillIn] = useState('');
+  const [drillFormat, setDrillFormat] = useState(false);
   const [guessed, setGuessed] = useState(false);
   const [feedback, setFeedback] = useState<{ correct: boolean; key: AnswerKey | null; explPage: number | null } | null>(null);
   const [showCalc, setShowCalc] = useState(false);
@@ -414,6 +424,7 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
       const d = await db();
       const list = await Promise.all(
         rec.refs.map(async (ref): Promise<QInfo> => {
+          if (parseDrillRef(ref)) return { ref, drill: regenerateDrill(ref), key: null, type: 'PS', explPage: null };
           if (isGenRef(ref)) {
             const gen = regenerate(ref);
             return { ref, gen, key: null, type: gen.kind, explPage: null };
@@ -460,19 +471,27 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
   if (i >= rec.refs.length) return <p class="muted">Calcul du résultat…</p>;
   const cur = info[i]!;
   const passageOf = new Map(info.filter((x) => x.passage).map((x) => [x.ref, x.passage!]));
-  const target = targetFor(rec.refs, i, settings, passageOf);
+  const target = cur.drill ? cur.drill.target : targetFor(rec.refs, i, settings, passageOf);
   const firstOfPassage = cur.type === 'RC' && (i === 0 || info[i - 1]!.passage !== cur.passage);
   const t = feedback ? clock.current.acc : elapsed();
   const genResp = genState?.ref === cur.ref ? genState.r : null;
   const updateGen = (fn: (prev: GenResponse | null) => GenResponse) =>
     setGenState((prev) => ({ ref: cur.ref, r: fn(prev?.ref === cur.ref ? prev.r : null) }));
-  const isTpa = !cur.gen && cur.key === null;
-  const canValidate = cur.gen ? isComplete(cur.gen, genResp) : isTpa ? tpa.col1 !== null && tpa.col2 !== null : sel !== null;
+  const isTpa = !cur.gen && !cur.drill && cur.key === null;
+  const canValidate = cur.drill
+    ? drillIn.trim() !== ''
+    : cur.gen
+      ? isComplete(cur.gen, genResp)
+      : isTpa
+        ? tpa.col1 !== null && tpa.col2 !== null
+        : sel !== null;
   const di = isDataInsights(cur.ref);
 
   const nextQuestion = async (base: SessionRecord) => {
     setSel(null);
     setGenState(null);
+    setDrillIn('');
+    setDrillFormat(false);
     setGuessed(false);
     setTpa({ col1: null, col2: null });
     setFeedback(null);
@@ -497,8 +516,52 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
     await nextQuestion(next);
   };
 
+  /**
+   * Question de l'entraîneur (révision) : la réponse est une réponse de l'entraîneur (mode « révision », sans
+   * effet sur son niveau), et le carnet suit les règles des questions officielles : juste → étape cochée,
+   * fausse → nouvelle ligne et cycle relancé.
+   */
+  const validateDrill = async () => {
+    const q = cur.drill!;
+    const x = parseAnswer(drillIn);
+    if (!Number.isFinite(x)) return setDrillFormat(true);
+    const seconds = Math.round(elapsed() * 10) / 10;
+    clock.current = { acc: seconds, since: null };
+    const correct = isRight(q, x);
+    const now = new Date();
+    const d = await db();
+    const lv = (await getSettings(d)).drill.levels[q.module] ?? 1;
+    const record: DrillRecord = {
+      id: uuid(),
+      ref: q.id,
+      module: q.module,
+      sub: q.sub,
+      level: q.level,
+      at: now.toISOString(),
+      localDate: localDateOf(now, settings.timeZone),
+      given: drillIn.trim(),
+      correct,
+      seconds,
+      target: q.target,
+      mode: 'review',
+      runId: rec.id,
+      retry: false,
+      levelBefore: lv,
+      levelAfter: lv,
+    };
+    await addDrill(d, record);
+    const info = { moduleLabel: DRILL_LABEL[q.module], sub: q.sub, question: plainText(q.text), expected: q.display };
+    for (const e of applyDrillReview(await getLogEntries(d), record, info, now)) await putLogEntry(d, e, now);
+    const ans: SessionAnswer = { answer: null, drill: { given: record.given, correct }, guessed: false, seconds, attemptId: record.id };
+    const next = await persist({ answers: { ...rec.answers, [i]: ans }, current: i + 1, currentSeconds: 0 });
+    setDrillFormat(false);
+    if (rec.mode === 'immediate') setFeedback({ correct, key: null, explPage: null });
+    else await nextQuestion(next);
+  };
+
   const validate = async () => {
     if (!canValidate || feedback) return;
+    if (cur.drill) return void (await validateDrill());
     const seconds = Math.round(elapsed() * 10) / 10;
     clock.current = { acc: seconds, since: null };
     const ans: SessionAnswer = {
@@ -539,7 +602,9 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
   const finish = async (base: SessionRecord) => {
     const d = await db();
     const attempts = await getSessionAttempts(d, base.id);
-    if (!attempts.length) {
+    // Révision d'erreurs de l'entraîneur : ses réponses (DrillRecord) comptent dans le score de la séance.
+    const drillAnswers = (await getDrills(d)).filter((r) => r.runId === base.id).map((r) => drillAsAttempt(r, base.id));
+    if (!attempts.length && !drillAnswers.length) {
       await saveSession(d, { ...base, state: 'abandoned', updatedAt: new Date().toISOString() });
       props.onQuit();
       return;
@@ -580,7 +645,14 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
       ...base,
       state: 'done',
       endedAt: new Date().toISOString(),
-      result: { ...summarize(kept), groups, advice, genGroups, genAdjust, excluded: attempts.length - kept.length },
+      result: {
+        ...summarize([...kept, ...drillAnswers.filter((a) => !excl.has(a.id))]),
+        groups,
+        advice,
+        genGroups,
+        genAdjust,
+        excluded: attempts.length + drillAnswers.length - kept.length - drillAnswers.filter((a) => !excl.has(a.id)).length,
+      },
       updatedAt: new Date().toISOString(),
     };
     await saveSession(d, done);
@@ -629,7 +701,15 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
             {firstOfPassage ? ' · 1re question : +1 min 30 de lecture dans la cible' : ''}
           </p>
         )}
-        {cur.gen ? (
+        {cur.drill ? (
+          <div data-testid="review-drill">
+            <p class="small muted">Entraîneur · {DRILL_LABEL[cur.drill.module]} — {cur.drill.sub} · rejouée à l’identique depuis sa graine</p>
+            <p class={`drill-q ${cur.drill.long ? 'long' : ''}`} data-testid="drill-q" data-drill-id={cur.drill.id}>
+              <MathText text={cur.drill.text} />
+            </p>
+            {cur.drill.hint && <p class="small muted">({cur.drill.hint})</p>}
+          </div>
+        ) : cur.gen ? (
           <GenView key={cur.ref} q={cur.gen} response={genResp ?? (feedback ? rec.answers[i]?.response ?? null : null)} onChange={updateGen} feedback={!!feedback} />
         ) : (
           <p class="muted small">L’énoncé est dans ton PDF ({BOOKS[cur.ref.split(':')[0] as BookId].label}, n° {cur.ref.split(':')[1]}).</p>
@@ -666,13 +746,41 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
             {feedback.key && ` · bonne réponse : ${feedback.key}`}
             {feedback.explPage && ` · explication p. ${feedback.explPage}`}
             {feedback.correct && guessed && ' · deviné : compte comme faux pour la règle 70/50'}
+            {cur.drill && (
+              <>
+                {' '}— réponse : <strong>{cur.drill.display}</strong>
+                <p class="drill-exp">{cur.drill.explanation}</p>
+              </>
+            )}
           </div>
         )}
       </div>
 
       <footer class="answer-bar">
+        {!feedback && cur.drill && (
+          <form
+            class="drill-answer"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void validate();
+            }}
+          >
+            <input
+              class="drill-input"
+              type="text"
+              inputMode="decimal"
+              autoComplete="off"
+              aria-label="Ta réponse"
+              data-testid="drill-input"
+              value={drillIn}
+              onInput={(e) => setDrillIn((e.target as HTMLInputElement).value)}
+            />
+            {drillFormat && <p class="small ko-text">Format non reconnu. Exemples : 37.5 · 37,5 · 3/8 · −12</p>}
+          </form>
+        )}
         {!feedback &&
           !cur.gen &&
+          !cur.drill &&
           (isTpa ? (
             <div class="tpa" data-testid="tpa">
               {(['col1', 'col2'] as const).map((c, k) => (
@@ -698,7 +806,7 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
             </div>
           ))}
         <div class="answer-actions">
-          {!feedback && (
+          {!feedback && !cur.drill && (
             <button class={`btn ${guessed ? 'on' : ''}`} aria-pressed={guessed} onClick={() => setGuessed((x) => !x)}>
               {guessed ? '✓ J’ai deviné' : 'J’ai deviné'}
             </button>
@@ -736,8 +844,14 @@ function Results({ rec, settings, onClose }: { rec: SessionRecord; settings: Set
   const [attempts, setAttempts] = useState<Attempt[]>([]);
   const [advice, setAdvice] = useState<RuleAdvice[]>(rec.result?.advice ?? []);
   useEffect(() => {
-    void (async () => setAttempts((await getSessionAttempts(await db(), rec.id)).sort((a, b) => a.at.localeCompare(b.at))))();
+    void (async () => {
+      const d = await db();
+      const drill = (await getDrills(d)).filter((r) => r.runId === rec.id).map((r) => drillAsAttempt(r, rec.id));
+      setAttempts([...(await getSessionAttempts(d, rec.id)), ...drill].sort((a, b) => a.at.localeCompare(b.at)));
+    })();
   }, [rec.id]);
+  /** Réponse tapée à une question de l'entraîneur (révision), d'après la séance. */
+  const drillGiven = (id: string) => Object.values(rec.answers).find((x) => x.attemptId === id)?.drill?.given ?? '—';
   // Résultat rechargé après une question marquée douteuse (score et groupes recalculés).
   const [r, setRes] = useState<SessionResult>(rec.result!);
   const [flags, setFlags] = useState<Flag[]>([]);
@@ -759,7 +873,8 @@ function Results({ rec, settings, onClose }: { rec: SessionRecord; settings: Set
     setAttempts((x) => [...x]); // relit le carnet (ligne marquée ou démarquée)
   };
   const pct = r.n ? Math.round((r.correct / r.n) * 100) : 0;
-  const toLog = attempts.filter((a) => needsLogEntry(a, settings) && !excl.has(a.id));
+  // Entraîneur : cycle relancé seulement sur une réponse fausse (comme « Au carnet »).
+  const toLog = attempts.filter((a) => (isDrillRef(a.ref) ? !a.correct : needsLogEntry(a, settings)) && !excl.has(a.id));
   const [entries, setEntries] = useState<LogEntry[]>([]);
   useEffect(() => {
     void (async () => {
@@ -894,7 +1009,12 @@ function Results({ rec, settings, onClose }: { rec: SessionRecord; settings: Set
               {attempts.map((a) => (
                 <tr key={a.id} class={`st-${a.status} ${excl.has(a.id) ? 'doubtful' : ''}`}>
                   <td>{refLabel(a.ref)}</td>
-                  {isGenerated(a) ? (
+                  {isDrillRef(a.ref) ? (
+                    <>
+                      <td>{drillGiven(a.id)}</td>
+                      <td>{drillDisplay(a.ref)}</td>
+                    </>
+                  ) : isGenerated(a) ? (
                     <>
                       <td>{genScore(a)}</td>
                       <td>générée</td>
@@ -914,7 +1034,7 @@ function Results({ rec, settings, onClose }: { rec: SessionRecord; settings: Set
                     {excl.has(a.id) ? ' · douteuse' : ''}
                   </td>
                   <td>
-                    {isGenerated(a) && (
+                    {isGenerated(a) && !isDrillRef(a.ref) && (
                       <button class="btn link small" data-testid="toggle-doubtful" onClick={() => void toggleDoubtful(a)}>
                         {excl.has(a.id) ? 'Retirer « douteuse »' : 'Douteuse'}
                       </button>
@@ -926,7 +1046,7 @@ function Results({ rec, settings, onClose }: { rec: SessionRecord; settings: Set
           </table>
         </div>
       </section>
-      <GeneratedReview attempts={attempts.filter((a) => isGenerated(a) && (!a.correct || a.guessed || excl.has(a.id)))} excluded={excl} />
+      <GeneratedReview attempts={attempts.filter((a) => isGenerated(a) && !isDrillRef(a.ref) && (!a.correct || a.guessed || excl.has(a.id)))} excluded={excl} />
       <button class="btn primary wide" onClick={onClose}>
         Retour
       </button>
@@ -981,6 +1101,14 @@ function GeneratedReview({ attempts, excluded }: { attempts: Attempt[]; excluded
 }
 
 /** « 2/3 justes » : détail d'une question générée (affirmations ou menus justes). */
+function drillDisplay(ref: string): string {
+  try {
+    return regenerateDrill(ref).display;
+  } catch {
+    return '—';
+  }
+}
+
 function genScore(a: Attempt): string {
   try {
     const q = regenerate(a.ref);

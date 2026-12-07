@@ -144,6 +144,66 @@ export function entryFromDrill(
 }
 
 // ---------------------------------------------------------------------------
+// Révisions refaites : quelle question rejouer
+// ---------------------------------------------------------------------------
+
+/**
+ * Question à rejouer pour réviser une ligne : la référence (livre ou question générée), ou, pour une erreur
+ * de l'entraîneur envoyée « Au carnet », sa graine (`questionId` = « gen:drill:… »). null : rien à rejouer
+ * (ligne de l'entraîneur importée du CSV, sans graine) → révision cochée à la main.
+ */
+export function reviewRef(e: Pick<LogEntry, 'ref' | 'questionId'>): string | null {
+  if (e.ref) return e.ref;
+  if (e.questionId.startsWith('gen:drill:')) return e.questionId;
+  return null;
+}
+
+/** Séance de révisions : questions à rejouer dans l'ordre de « À revoir » (sans doublon) et lignes à cocher à la main. */
+export function reviewPlan(due: Array<Pick<DueReview, 'entry'>>): { refs: string[]; manual: number } {
+  const refs: string[] = [];
+  let manual = 0;
+  for (const d of due) {
+    const r = reviewRef(d.entry);
+    if (!r) manual++;
+    else if (!refs.includes(r)) refs.push(r);
+  }
+  return { refs, manual };
+}
+
+/**
+ * Réponse de révision à une question de l'entraîneur (rejouée depuis sa graine) : mêmes règles que pour une
+ * question officielle. Juste (et due) → l'étape en attente est cochée ; fausse → nouvelle ligne au carnet et
+ * cycle relancé depuis ce jour. Renvoie les lignes modifiées ou créées.
+ */
+export function applyDrillReview(
+  entries: LogEntry[],
+  record: { id: string; ref: string; localDate: LocalDate; seconds: number; given: string; correct: boolean },
+  info: { moduleLabel: string; sub: string; question: string; expected: string },
+  now: Date,
+): LogEntry[] {
+  const out: LogEntry[] = [];
+  const fresh = record.correct ? null : entryFromDrill(record, info, now);
+  for (const e of entries) {
+    if (e.questionId !== record.ref || e.id === entryId(record.id)) continue;
+    const p = pending(e);
+    if (!p) continue;
+    if (fresh) {
+      out.push({ ...e, supersededBy: fresh.id, supersededOn: record.localDate, updatedAt: now.toISOString() });
+      continue;
+    }
+    if (compareLocal(record.localDate, p.due) < 0) continue; // refaite trop tôt : ne compte pas
+    out.push(
+      p.step === 'J+3'
+        ? { ...e, j3DoneAt: record.localDate, j3By: 'redo', updatedAt: now.toISOString() }
+        : { ...e, j10DoneAt: record.localDate, j10By: 'redo', updatedAt: now.toISOString() },
+    );
+  }
+  // Nouvelle ligne seulement si un cycle a été relancé (les erreurs de l'entraîneur ne vont pas d'elles-mêmes au carnet).
+  if (fresh && out.length) out.push(fresh);
+  return out;
+}
+
+// ---------------------------------------------------------------------------
 // Échéances
 // ---------------------------------------------------------------------------
 
