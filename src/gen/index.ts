@@ -1,6 +1,6 @@
 // Point d'entrée des générateurs : générer, régénérer depuis l'identifiant, corriger, nommer.
 
-import { generateGI, GI_VERSION } from './gi.ts';
+import { generateGI, GI_SUPPORTED_VERSIONS, GI_VERSION } from './gi.ts';
 import { generateMSRSet, msrQuestion, MSR_SET_SIZE, MSR_VERSION, type MSRSet } from './msr.ts';
 import { freshSeed } from './rng.ts';
 import { generateTA, TA_VERSION } from './ta.ts';
@@ -70,7 +70,9 @@ export function regenerate(ref: string): GeneratedQuestion {
   const g = parseGenRef(ref);
   if (!g) throw new Error(`Identifiant de question générée invalide : ${ref}`);
   const current = VERSION[g.model];
-  if (g.version !== current) throw new Error(`Question générée par une version antérieure du modèle (${g.version} ≠ ${current}).`);
+  // GI : la version 1 (avant la correction du distracteur « units ») reste rejouable à l'identique.
+  const supported = g.model === 'gi' ? GI_SUPPORTED_VERSIONS : [current];
+  if (!supported.includes(g.version)) throw new Error(`Question générée par une version antérieure du modèle (${g.version} ≠ ${current}).`);
   if (g.type === 'MSR') {
     const key = `${g.level}:${g.seed}`;
     if (lastSet?.key !== key) {
@@ -80,7 +82,7 @@ export function regenerate(ref: string): GeneratedQuestion {
     }
     return msrQuestion(lastSet.set, g.index!);
   }
-  const out = g.type === 'TA' ? generateTA(g.level, g.seed, 1) : generateGI(g.level, g.seed, 1);
+  const out = g.type === 'TA' ? generateTA(g.level, g.seed, 1) : generateGI(g.level, g.seed, 1, g.version);
   if (!out) throw new Error(`Question non rejouable : ${ref}`);
   return out.q;
 }

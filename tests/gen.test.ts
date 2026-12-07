@@ -191,6 +191,39 @@ describe('Graphics Interpretation — 10 000 instances', () => {
     expect(all.filter((q) => q.level <= 2).every((q) => q.chart.yMin === 0)).toBe(true);
   });
 
+  it('distracteur « oubli de l’unité (milliers) » présent aux niveaux 3 à 5, à une fréquence mesurée (correction v2)', () => {
+    const rate = (L: number) => {
+      const qs = all.filter((q) => q.level === L);
+      return qs.filter((q) => q.blanks.some((b) => b.errors.includes('units'))).length / qs.length;
+    };
+    // Mesuré sur 4 000 questions par niveau : 17 %, 22 %, 44 % (axe en milliers : 32 %, 40 %, 79 %).
+    expect(rate(3)).toBeGreaterThan(0.1);
+    expect(rate(4)).toBeGreaterThan(0.15);
+    expect(rate(5)).toBeGreaterThan(0.35);
+    expect(rate(1) + rate(2)).toBe(0); // pas d'axe en milliers aux niveaux 1–2
+    // L'option « units » est la valeur lue sans le × 1 000 (affichée telle quelle, jamais arrondie à 0).
+    for (const q of all.filter((x) => x.level >= 3)) {
+      for (const b of q.blanks) {
+        const k = b.errors.indexOf('units');
+        if (k < 0) continue;
+        expect(q.chart.unit.startsWith('thousands')).toBe(true);
+        expect(b.values[k]).toBeGreaterThan(0);
+        expect(b.values[k]! * 100).toBeLessThan(b.values[b.answer]!); // ordre de grandeur : ≈ 1 000 fois plus petit
+      }
+    }
+  });
+
+  it('questions GI créées avant la correction (identifiant v1) : rejouées à l’identique, sans « units »', () => {
+    for (let i = 0; i < 300; i++) {
+      const L = 3 + (i % 3);
+      const v1 = generateGI(L, seedOf(L, i), 20, 1)!.q;
+      expect(v1.id).toMatch(/^gen:gi:1:/);
+      expect(regenerate(v1.id)).toEqual(v1);
+      expect(v1.blanks.some((b) => b.errors.includes('units'))).toBe(false);
+    }
+    expect(generateGI(3, 1)!.q.id).toMatch(/^gen:gi:2:/);
+  });
+
   it('rapide : moins de 5 ms par question en moyenne', () => {
     expect(ms / all.length).toBeLessThan(5);
   });

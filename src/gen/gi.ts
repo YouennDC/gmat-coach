@@ -13,7 +13,9 @@
 import { derive, rng, type Rng } from './rng.ts';
 import type { Chart, ChartType, GIBlank, GIQuestion, GISpec, NamedError } from './types.ts';
 
-export const GI_VERSION = 1;
+/** v2 (4/12) : distracteur « units » rétabli. Les identifiants v1 restent rejouables à l'identique. */
+export const GI_VERSION = 2;
+export const GI_SUPPORTED_VERSIONS = [1, 2];
 const EPS = 1e-9;
 
 /** Compteur des causes de rejet (diagnostic et tests de qualité des modèles). */
@@ -213,6 +215,13 @@ interface Cand {
   err: NamedError | null;
 }
 
+/**
+ * Version du modèle en cours de génération (v1 rejouée telle quelle pour les identifiants existants).
+ * v2 (correction du 4/12) : le distracteur « units » (lecture sans le × 1 000) n'est plus arrondi à
+ * l'espacement des options — en v1 il tombait à 0 et disparaissait.
+ */
+let modelVersion = 2;
+
 /** 4 options triées : la bonne + 3 distracteurs (les erreurs nommées d'abord). */
 function finalize(correct: number, distractors: Cand[], fmt: (x: number) => string, max = 4) {
   const keys = new Set([fmt(correct)]);
@@ -241,7 +250,11 @@ function closestBlank(text: string, spec: GISpec, chart: Chart, raw: Cand[], fmt
   const correct = Math.max(g, Math.round(truth.value / g) * g);
   const dBest = Math.abs(correct - truth.value);
   const far = (v: number) => Math.abs(v - truth.value) - dBest >= floor - EPS;
-  const named = raw.map((c) => ({ v: Math.round(c.v / g) * g, err: c.err })).filter((c) => c.v > 0 && c.v !== correct && far(c.v));
+  // « units » (v2) : la valeur lue sans le × 1 000 garde sa propre précision (sinon elle s'arrondit à 0).
+  const keepRaw = (c: Cand) => modelVersion >= 2 && c.err === 'units';
+  const named = raw
+    .map((c) => ({ v: keepRaw(c) ? Math.round(c.v * 100) / 100 : Math.round(c.v / g) * g, err: c.err }))
+    .filter((c) => c.v > 0 && c.v !== correct && far(c.v));
   const fills: Cand[] = [];
   for (let k = 1; k <= 6; k++) for (const sgn of [1, -1]) fills.push({ v: correct + sgn * k * g, err: 'misread-scale' });
   const f = finalize(correct, [...named, ...fills.filter((c) => c.v > 0 && far(c.v))], fmt);
@@ -642,7 +655,7 @@ const TYPES_BY_LEVEL: Record<number, ChartType[]> = {
   5: ['bar', 'stacked', 'line', 'scatter'],
 };
 
-export const giId = (level: number, seed: number) => `gen:gi:${GI_VERSION}:${level}:${seed}`;
+export const giId = (level: number, seed: number) => `gen:gi:${modelVersion}:${level}:${seed}`;
 
 export function generateGIOnce(level: number, seed: number): GIQuestion | null {
   const r = rng(seed);
@@ -656,10 +669,17 @@ export function generateGIOnce(level: number, seed: number): GIQuestion | null {
   return v.ok ? q : reject(`validation : ${v.problems[0]}`);
 }
 
-export function generateGI(level: number, seed: number, maxTries = 20): { q: GIQuestion; tries: number } | null {
-  for (let k = 0; k < maxTries; k++) {
-    const q = generateGIOnce(level, derive(seed, k));
-    if (q) return { q, tries: k + 1 };
+/** `version` : 2 par défaut ; 1 pour rejouer à l'identique une question créée avant la correction du 4/12. */
+export function generateGI(level: number, seed: number, maxTries = 20, version: number = GI_VERSION): { q: GIQuestion; tries: number } | null {
+  const before = modelVersion;
+  modelVersion = version;
+  try {
+    for (let k = 0; k < maxTries; k++) {
+      const q = generateGIOnce(level, derive(seed, k));
+      if (q) return { q, tries: k + 1 };
+    }
+    return null;
+  } finally {
+    modelVersion = before;
   }
-  return null;
 }

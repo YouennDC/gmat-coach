@@ -250,6 +250,8 @@ describe('variantes qui ciblent le piège précis', () => {
       ['TA', 2, 'strict-vs-inclusive'],
       ['GI', 3, 'misread-scale'],
       ['GI', 4, 'baseline'],
+      ['GI', 3, 'units'], // réactivé par la correction du générateur GI (v2)
+      ['GI', 5, 'units'],
       ['MSR', 5, 'override-missed'],
     ] as const) {
       const refs = generateWithTrap(type, level, trap, 400, seeded(level));
@@ -273,5 +275,6 @@ describe('variantes qui ciblent le piège précis', () => {
     expect(['change', 'reverse']).toContain(q.spec.op);
     expect(generateDrillForOps('calc', 2, ['quad'], 50, seeded(1))).toBeNull(); // ce module n'a pas ce sous-type
     for (const t of Object.keys(TRAPS) as Array<keyof typeof TRAPS>) expect(TRAP_VARIANTS[t]).toBeTruthy();
+    expect(TRAP_VARIANTS['gi-axes']).toMatchObject({ kind: 'gen', type: 'GI', traps: ['baseline', 'units', 'misread-scale'] });
   });
 });

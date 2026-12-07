@@ -80,8 +80,8 @@ export type TrapVariant =
 export const TRAP_VARIANTS: Record<Trap, TrapVariant> = {
   'pct-of-vs-change': { kind: 'drill', modules: ['pct', 'frac'], ops: ['change', 'reverse', 'pct-of'], label: 'variation en %, pourcentage inverse, pourcentage d’un nombre' },
   'neg-zero-nonint': { kind: 'drill', modules: ['alg'], ops: ['linear', 'abs', 'quad'], label: 'équations, valeur absolue, second degré (solutions négatives ou nulles)' },
-  // « units » n'apparaît pas encore dans les options générées (défaut connu du générateur GI) : non ciblé.
-  'gi-axes': { kind: 'gen', type: 'GI', minLevel: 3, traps: ['baseline', 'misread-scale'], label: 'graphiques à axe ne partant pas de zéro, lecture d’échelle' },
+  // « units » rétabli par la correction du générateur GI (v2, 4/12).
+  'gi-axes': { kind: 'gen', type: 'GI', minLevel: 3, traps: ['baseline', 'units', 'misread-scale'], label: 'graphiques à axe ne partant pas de zéro, unités (milliers), lecture d’échelle' },
   'ds-reuse-1': { kind: 'none', reason: 'pas de générateur DS (2.1c reportée)' },
   'tpa-same-answer': { kind: 'none', reason: 'pas de générateur TPA (2.1c reportée)' },
   'cr-conclusion': { kind: 'none', reason: 'CR : génération par IA en V3' },
