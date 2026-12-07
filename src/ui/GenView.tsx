@@ -1,4 +1,5 @@
-import { useState } from 'preact/hooks';
+import type { ComponentChildren } from 'preact';
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { NAMED_ERRORS, type GIQuestion, type GenResponse, type GeneratedQuestion, type MSRQuestion, type MSRTab, type TAQuestion } from '../gen/types';
 import { fmt, taLabels } from '../gen/ta';
 import { msrLabels } from '../gen/msr';
@@ -16,6 +17,38 @@ export function GenView(props: { q: GeneratedQuestion; response: GenResponse | n
   if (q.kind === 'TA') return <TAView {...props} q={q} />;
   if (q.kind === 'GI') return <GIView {...props} q={q} />;
   return <MSRView {...props} q={q} />;
+}
+
+/**
+ * Tableau défilant (TA, MSR) : 1re colonne fixe (CSS) et indicateur « ← → » tant que le tableau dépasse la
+ * largeur disponible (téléphone en portrait, Split View). Recalculé à chaque changement de taille.
+ */
+function ScrollTable({ children }: { children: ComponentChildren }) {
+  const wrap = useRef<HTMLDivElement>(null);
+  const [wide, setWide] = useState(false);
+  useLayoutEffect(() => {
+    const el = wrap.current;
+    if (!el) return;
+    const measure = () => setWide(el.scrollWidth > el.clientWidth + 1);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    if (el.firstElementChild) ro.observe(el.firstElementChild);
+    return () => ro.disconnect();
+  }, []);
+  return (
+    <>
+      {wide && (
+        <p class="scroll-hint small muted" data-testid="scroll-hint">
+          <span aria-hidden="true">← →</span> Fais défiler le tableau ; la 1re colonne reste fixe.
+        </p>
+      )}
+      <div class="table-wrap ta-wrap" ref={wrap} data-wide={wide ? 'true' : undefined}>
+        {children}
+      </div>
+    </>
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -36,7 +69,7 @@ function MSRTabBody({ tab }: { tab: MSRTab }) {
         </p>
       )}
       {tab.table && (
-        <div class="table-wrap ta-wrap">
+        <ScrollTable>
           <table class="ta" data-testid="msr-table">
             <thead>
               <tr>
@@ -62,7 +95,7 @@ function MSRTabBody({ tab }: { tab: MSRTab }) {
               ))}
             </tbody>
           </table>
-        </div>
+        </ScrollTable>
       )}
       {tab.paragraphs.map((p) => (
         <p key={p}>{p}</p>
@@ -186,7 +219,7 @@ function TAView({ q, response, onChange, feedback }: { q: TAQuestion; response: 
   return (
     <div class="gen" data-testid="gen-ta" data-gen-id={q.id}>
       <h3 class="gen-title">{q.title}</h3>
-      <div class="table-wrap ta-wrap">
+      <ScrollTable>
         <table class="ta" data-testid="ta-table">
           <thead>
             <tr>
@@ -205,7 +238,7 @@ function TAView({ q, response, onChange, feedback }: { q: TAQuestion; response: 
             ))}
           </tbody>
         </table>
-      </div>
+      </ScrollTable>
       <details class="why">
         <summary>Column definitions</summary>
         <ul class="small">
