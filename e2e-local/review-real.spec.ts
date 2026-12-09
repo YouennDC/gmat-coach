@@ -72,6 +72,9 @@ for (const trainerOnly of [false, true]) test(`7 déc. 23 h, ${latest}${trainerO
   expect(n).toBeGreaterThan(0);
   await tab.tap();
   const button = page.getByRole('button', { name: `Refaire les ${n} question${n > 1 ? 's' : ''}` });
+  // Sauvegarde du 7/12 : une séance « Refaire » en pause → l'appli demande de l'abandonner ; on accepte.
+  const dialogs: string[] = [];
+  page.on('dialog', (d) => void (dialogs.push(d.message()), d.accept()));
   await button.tap();
   await expect(page.getByTestId('player'), 'le bouton n’a ouvert aucune séance').toBeVisible({ timeout: 5000 });
 

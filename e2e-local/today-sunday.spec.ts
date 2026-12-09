@@ -28,6 +28,9 @@ for (const iso of ['2026-12-06T23:30:00+01:00', '2026-12-13T23:30:00+01:00', '20
     await expect(page.getByTestId('weekly-review')).toBeVisible();
     await expect(page.getByText('Chargement…')).toHaveCount(0);
     await expect(page.getByTestId('block-error')).toHaveCount(0);
+    // Mode libre (9/12) : appareil déjà utilisé → aucun accueil, plan personnel inchangé.
+    await expect(page.getByTestId('welcome')).toHaveCount(0);
+    await expect(page.getByTestId('today-day')).toContainText('Scénario');
     expect(errors).toEqual([]);
   });
 }

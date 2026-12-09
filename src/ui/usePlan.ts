@@ -8,6 +8,7 @@ import type { Attempt } from '../domain/session';
 import { latestMock, strongestWeakest, type Decision } from '../domain/mocks';
 import { today as todayLocal } from '../domain/dates';
 import { buildPlan, type PlanContext, type PlanResult, type PlanState } from '../domain/schedule';
+import { resolvePlanMode, type PlanMode } from '../domain/settings';
 
 export interface PlanData {
   ctx: PlanContext;
@@ -18,6 +19,8 @@ export interface PlanData {
   pendingDecisions: Decision[];
   /** Moteur de recommandation (V2.3) : faiblesses, et ce qu'il faut pour composer un renfort. */
   reco: { weakness: Weakness; infoOf: (ref: string) => NotionInfo | undefined; attempts: Attempt[]; excluded: Set<string> };
+  /** Mode libre (9/12) : mode effectif, et `ask` si le choix reste à faire (premier lancement). */
+  planMode: { mode: PlanMode; ask: boolean };
 }
 
 /** Charge réglages, catalogue et état du plan, puis calcule le plan du jour. */
@@ -29,7 +32,7 @@ export function usePlan() {
     try {
       const d = await db();
       await syncLogDb(d, await getSettings(d));
-      const [settings, catalog, state, attempts, entries, mocks, decisions, flags, info] = await Promise.all([
+      const [settings, catalog, state, attempts, entries, mocks, decisions, flags, info, drillCount, storedPlan] = await Promise.all([
         getSettings(d),
         getCatalog(d),
         getPlanState(d),
@@ -39,7 +42,12 @@ export function usePlan() {
         getDecisions(d),
         getFlags(d),
         questionInfo(d),
+        d.count('drills'),
+        d.get('plan', 'plan'),
       ]);
+      // Mode libre (9/12) : un appareil qui a déjà des données garde le plan personnel sans rien demander.
+      const hasData = attempts.length > 0 || entries.length > 0 || mocks.length > 0 || drillCount > 0 || storedPlan !== undefined;
+      const planMode = resolvePlanMode(settings.planMode, hasData);
       const last = latestMock(mocks);
       const sw = last ? strongestWeakest(last) : null;
       // Moteur de recommandation (V2.3) : familles faibles (S3, coupe n° 1) et type le plus faible (S7-A).
@@ -64,6 +72,7 @@ export function usePlan() {
         due: dueReviews(entries, ctx.today, settings),
         pendingDecisions: decisions.filter((x) => x.status === 'pending'),
         reco: { weakness: w, infoOf: info, attempts, excluded },
+        planMode,
       });
       setError(null);
     } catch (e) {

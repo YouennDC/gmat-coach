@@ -65,7 +65,11 @@ export async function startSession(opts: {
       `Une séance est ${current.state === 'paused' ? 'en pause' : 'en cours'} (« ${current.label} », question ${current.current + 1}/${current.refs.length}).\n` +
         'L’abandonner pour démarrer celle-ci ? Les réponses déjà données restent enregistrées.',
     );
-    if (!ok) return false;
+    if (!ok) {
+      // Jamais un bouton sans effet visible : on dit où est la séance gardée.
+      notify(`Séance « ${current.label} » gardée ${current.state === 'paused' ? 'en pause' : 'en cours'} : reprends-la ou abandonne-la dans l’onglet Séance.`);
+      return false;
+    }
     await saveSession(d, { ...current, state: 'abandoned', updatedAt: new Date().toISOString() });
   }
   const now = new Date();

@@ -9,6 +9,21 @@ import type { RecoSettings } from './weakness.ts';
 
 export type DayKind = 'remote' | 'onsite' | 'weekend';
 
+/** Mode libre (9/12) : « Plan personnel » (plan S1–S11, jalons, scénarios) ou « Sans plan ». */
+export type PlanMode = 'personal' | 'free';
+
+export const PLAN_MODE_LABEL: Record<PlanMode, string> = { personal: 'Plan personnel', free: 'Sans plan' };
+
+/**
+ * Mode effectif. Choix enregistré, sinon plan personnel ; `ask` = le choix reste à faire à l'accueil
+ * (aucun choix et aucune donnée : premier lancement). Un appareil qui a déjà des données garde le plan
+ * personnel sans rien demander (aucun changement pour l'utilisateur actuel). Rien n'est enregistré ici.
+ */
+export function resolvePlanMode(stored: PlanMode | null | undefined, hasData: boolean): { mode: PlanMode; ask: boolean } {
+  if (stored === 'personal' || stored === 'free') return { mode: stored, ask: false };
+  return { mode: 'personal', ask: !hasData };
+}
+
 export interface DaySchedule {
   kind: DayKind;
   /** Minutes GMAT disponibles (maximum). */
@@ -88,6 +103,8 @@ export interface Settings {
   badge: boolean;
   /** Moteur de recommandation (V2.3) : hypothèses réglables. */
   reco: RecoSettings;
+  /** Mode libre (9/12) : null = pas encore choisi (voir resolvePlanMode). */
+  planMode: PlanMode | null;
   lastExportAt: string | null;
   updatedAt: string;
 }
@@ -163,6 +180,7 @@ export function defaultSettings(now: Date = new Date()): Settings {
       renfortShare: 0.3,
       minRenfortMinutes: 5,
     },
+    planMode: null,
     lastExportAt: null,
     updatedAt: now.toISOString(),
   };

@@ -10,7 +10,7 @@ import { weeksFor, SCENARIO_LABEL, type Timed } from './plan.ts';
 import { REVIEW_RESERVE_MIN, planCapacity, parseRef, proposeCuts, type CutProposal, type PlanContext, type PlanResult, type PlannedSession } from './schedule.ts';
 import { entryLabel, fitReviews, type DueReview } from './log.ts';
 
-export type TodayKind = 'reviews' | 'milestone' | 'catchup' | 'session' | 'renfort' | 'calc' | 'free' | 'info';
+export type TodayKind = 'reviews' | 'milestone' | 'catchup' | 'session' | 'renfort' | 'calc' | 'gen' | 'free' | 'info';
 
 export interface TodayItem {
   key: string;
@@ -33,7 +33,8 @@ export interface TodayItem {
 export interface TodayView {
   date: LocalDate;
   dateLabel: string;
-  dayKind: 'remote' | 'onsite' | 'weekend' | 'blackout';
+  /** 'noplan' : mode « Sans plan » (aucun emploi du temps, aucun élément ni jalon du plan). */
+  dayKind: 'remote' | 'onsite' | 'weekend' | 'blackout' | 'noplan';
   dayLabel: string;
   availableMinutes: number;
   slots: string[];
@@ -52,7 +53,64 @@ const TIMED: Record<Timed, string> = {
   strict: 'chrono strict',
 };
 
-const DAY_LABEL = { remote: 'Télétravail', onsite: 'Sur site', weekend: 'Week-end', blackout: 'Pas de GMAT' } as const;
+const DAY_LABEL = { remote: 'Télétravail', onsite: 'Sur site', weekend: 'Week-end', blackout: 'Pas de GMAT', noplan: 'Sans plan' } as const;
+
+/** Renfort du mode « Sans plan » : durée fixe (pas de séance du plan dont prendre 30 %). Hypothèse réglable plus tard. */
+export const FREE_RENFORT_MIN = 15;
+
+/**
+ * Aujourd'hui en mode « Sans plan » (9/12) : révisions dues (toutes, aucun budget du plan), puis renfort et
+ * calcul mental (withRecommendations, option free), puis les générateurs. Aucun élément ni jalon du plan,
+ * aucun emploi du temps. Pur : testé.
+ */
+export function buildFreeToday(today: LocalDate, due: DueReview[], hasCatalog: boolean): TodayView {
+  const items: TodayItem[] = [];
+  const notices: string[] = [];
+  if (!hasCatalog) notices.push('Pack privé non importé : seules les questions générées et l’entraîneur sont proposés (onglet Plus pour l’importer).');
+  if (due.length > 0) {
+    const fitted = fitReviews(due, Infinity);
+    const late = due.filter((d) => d.late > 0).length;
+    items.push({
+      key: 'reviews',
+      kind: 'reviews',
+      title: `Révisions J+3 / J+10 : ${due.length} due${due.length > 1 ? 's' : ''}`,
+      detail: `≈ ${hm(fitted.fitMinutes)}`,
+      minutes: fitted.fitMinutes,
+      why: [
+        'Les révisions J+3 et J+10 passent en premier.',
+        'Sans plan : toutes les révisions dues sont proposées, sans budget de temps.',
+        `Ordre : de la plus ancienne à la plus récente${late ? ` (${late} en retard)` : ''}. Rien n’est jamais supprimé.`,
+      ],
+      reviews: { ...fitted, budget: fitted.fitMinutes },
+      manualDone: false,
+      done: false,
+    });
+  }
+  items.push({
+    key: 'gen',
+    kind: 'gen',
+    title: 'Générateurs',
+    detail: 'Entraîneur de calcul (9 modules, niveaux 1 à 5) ou questions Data Insights générées (TA, GI, MSR), sans limite.',
+    minutes: 0,
+    why: ['Sans plan : entraîne-toi librement ; chaque erreur va au carnet et revient en révision J+3 / J+10.'],
+    manualDone: false,
+    done: false,
+  });
+  return {
+    date: today,
+    dateLabel: formatFr(today),
+    dayKind: 'noplan',
+    dayLabel: DAY_LABEL.noplan,
+    availableMinutes: 0,
+    slots: [],
+    weekId: null,
+    scenarioLabel: '',
+    items,
+    late: [],
+    proposal: null,
+    notices,
+  };
+}
 
 export function hm(min: number): string {
   if (min < 60) return `${min} min`;
@@ -305,9 +363,13 @@ export function withRecommendations(
   const sessionMinutes = sessions.reduce((t, i) => t + i.minutes, 0);
   const planned = new Set(sessions.flatMap((i) => i.session!.refs ?? []).map(canonical));
   const added: TodayItem[] = [];
-  const minutes = renfortMinutes(sessionMinutes, free, reco.settings);
-  if (minutes > 0 && reco.catalog) {
-    const r = planRenfort(reco.weakness, { catalog: reco.catalog, infoOf: reco.infoOf, done: reco.done, planned, targetSec: reco.targetSec }, minutes, sessionMinutes, reco.settings);
+  // Sans plan : renfort de durée fixe, même sans pack (questions générées ou entraîneur) ; calcul mental chaque jour.
+  const noPlan = view.dayKind === 'noplan';
+  const minutes = noPlan ? FREE_RENFORT_MIN : renfortMinutes(sessionMinutes, free, reco.settings);
+  const catalog = reco.catalog ?? (noPlan ? [] : null);
+  if (minutes > 0 && catalog) {
+    const r0 = planRenfort(reco.weakness, { catalog, infoOf: reco.infoOf, done: reco.done, planned, targetSec: reco.targetSec }, minutes, sessionMinutes, reco.settings);
+    const r = r0 && noPlan ? { ...r0, why: r0.why.map((w) => (w.startsWith(`Renfort de ${minutes} min`) ? `Renfort de ${minutes} min (sans plan : durée fixe), pris sur ton temps libre.` : w)) } : r0;
     if (r) {
       const detail =
         r.source === 'generator'
@@ -319,8 +381,8 @@ export function withRecommendations(
       free -= minutes;
     }
   }
-  if (view.dayKind === 'remote') {
-    const m = Math.max(CALC_MIN, Math.min(CALC_MAX, free));
+  if (view.dayKind === 'remote' || noPlan) {
+    const m = noPlan ? CALC_MAX : Math.max(CALC_MIN, Math.min(CALC_MAX, free));
     added.push({
       key: 'calc',
       kind: 'calc',
@@ -328,7 +390,9 @@ export function withRecommendations(
       detail: 'Mode Minute : module de l’entraîneur le plus faible, ou celui de la notion à renforcer.',
       minutes: m,
       why: [
-        'Jour de télétravail : 5 à 10 min de calcul mental entretiennent la vitesse du Quant (sans calculatrice au test).',
+        noPlan
+          ? 'Chaque jour : 5 à 10 min de calcul mental entretiennent la vitesse du Quant (sans calculatrice au test).'
+          : 'Jour de télétravail : 5 à 10 min de calcul mental entretiennent la vitesse du Quant (sans calculatrice au test).',
         `Coché dès ${CALC_MIN} min de calcul aujourd’hui (${Math.floor(reco.calcSeconds / 60)} min faites) ; compté dans les minutes grappillées, hors heures du plan.`,
       ],
       manualDone: false,
@@ -341,7 +405,12 @@ export function withRecommendations(
   if (freeIdx >= 0) {
     const f = items[freeIdx]!;
     items.splice(freeIdx, 1, ...added, ...(free > 0 ? [{ ...f, minutes: free, title: `Fin de créneau : ${hm(free)}` }] : []));
-  } else items.push(...added);
+  } else {
+    // Sans plan : avant les générateurs (révisions → renfort → calcul → générateurs).
+    const genIdx = items.findIndex((i) => i.kind === 'gen');
+    if (genIdx >= 0) items.splice(genIdx, 0, ...added);
+    else items.push(...added);
+  }
   return { ...view, items };
 }
 

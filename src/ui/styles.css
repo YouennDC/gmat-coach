@@ -940,6 +940,68 @@ code {
   border-color: var(--accent);
 }
 
+/* ---------- Mode libre (9/12) : accueil et choix du mode ---------- */
+.welcome {
+  border-color: var(--accent);
+}
+
+.welcome-steps {
+  display: grid;
+  gap: 14px;
+  margin: 8px 0 0;
+  padding-left: 1.4em;
+}
+
+.welcome-steps > li > strong,
+.welcome-steps > li > span {
+  display: block;
+}
+
+.welcome-steps > li[data-done='true'] > strong {
+  color: var(--ok);
+}
+
+.mode-choice {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+@media (min-width: 600px) {
+  .mode-choice {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.mode-option {
+  display: grid;
+  gap: 4px;
+  min-height: var(--tap);
+  padding: 10px 14px;
+  text-align: left;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.mode-option.on {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+}
+
+.mode-option.on > strong {
+  color: var(--accent);
+}
+
+.chip-noplan,
+.chip-gen {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
 /* ---------- V1.5 : examens blancs ---------- */
 .grid-4 {
   display: grid;

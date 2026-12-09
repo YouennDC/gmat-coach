@@ -42,7 +42,7 @@ for (const width of [320, 590]) {
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
     );
     expect(overflow).toBeLessThanOrEqual(0);
-    await expect(page.getByRole('link', { name: 'Plus' })).toBeInViewport();
+    await expect(page.getByRole('link', { name: 'Plus', exact: true })).toBeInViewport();
     // Aucun libellé d'onglet coupé ou débordant (« Aujourd’h / ui » à 320 px).
     const clipped = await page.$$eval('.tab', (els) =>
       els.filter((e) => e.scrollWidth > e.clientWidth || e.getClientRects().length !== 1 ||

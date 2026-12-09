@@ -4,6 +4,7 @@ import { BLOCKED, refLabel } from '../domain/books';
 import type { ItemStatus, WeekStatus } from '../domain/schedule';
 import { hm } from '../domain/today';
 import { usePlan } from './usePlan';
+import { ModeChoice } from './Welcome';
 
 const STATE_CLASS: Record<ItemStatus['state'], string> = {
   faite: 'ok',
@@ -18,10 +19,20 @@ const STATE_CLASS: Record<ItemStatus['state'], string> = {
 const short = (d: string) => formatFr(d, false).replace(/^\S+ /, '');
 
 export function PlanPage() {
-  const { data, error } = usePlan();
+  const { data, error, reload } = usePlan();
   if (error) return <p class="report ko">Erreur de lecture des données : {error}</p>;
   if (!data) return <p class="muted">Chargement…</p>;
   const { ctx, plan } = data;
+  if (data.planMode.mode === 'free') {
+    return (
+      <section class="card" data-testid="plan-free">
+        <h2>Mode « Sans plan »</h2>
+        <p class="small">Aucun plan ni jalon n’est suivi : Aujourd’hui propose tes révisions dues, un renfort, le mode Minute et les générateurs.</p>
+        <p class="muted small">Pour suivre le plan de révision S1 à S11, choisis « Plan personnel » :</p>
+        <ModeChoice current="free" onChosen={() => void reload()} />
+      </section>
+    );
+  }
 
   return (
     <div>

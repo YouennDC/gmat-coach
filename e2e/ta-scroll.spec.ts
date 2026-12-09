@@ -24,6 +24,8 @@ async function checkSticky(page: Page) {
   const wrap = page.locator('.ta-wrap');
   const firstRow = page.getByTestId('ta-table').locator('tbody th[scope="row"]').first();
   const corner = page.getByTestId('ta-table').locator('thead th').first();
+  // Énoncé long (questions aléatoires) : le tableau peut commencer sous la ligne de flottaison.
+  await firstRow.scrollIntoViewIfNeeded();
   const left0 = (await wrap.boundingBox())!.x;
   const label = await firstRow.innerText();
   await wrap.evaluate((el) => (el.scrollLeft = el.scrollWidth));

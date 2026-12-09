@@ -127,3 +127,25 @@ test('révisions mixtes : une séance dans l’ordre de « À revoir », J+3 coc
   await expect(page.getByTestId('app-notice')).toContainText('Rien à rejouer');
   await expect(page.getByTestId('player')).toHaveCount(0);
 });
+
+test('sauvegarde du 7/12 : une séance déjà en cours → « Refaire » demande de l’abandonner ; refusé : message ; accepté : les révisions démarrent', async ({ page }) => {
+  await setup(page);
+  // Une séance en cours (questions générées), quittée sans la finir.
+  await page.goto('./#/seance');
+  await page.getByTestId('start-generated').tap();
+  await expect(page.getByTestId('player')).toBeVisible();
+  await page.goto('./#/erreurs');
+  await page.getByRole('tab', { name: /À revoir \(5\)/ }).tap();
+
+  page.once('dialog', (d) => void d.dismiss());
+  await page.getByTestId('review-start').tap();
+  await expect(page.getByTestId('app-notice')).toContainText('gardée en cours : reprends-la ou abandonne-la dans l’onglet Séance');
+  await expect(page.getByTestId('player')).toHaveCount(0);
+
+  let asked = '';
+  page.once('dialog', (d) => void ((asked = d.message()), d.accept()));
+  await page.getByTestId('review-start').tap();
+  await expect(page.getByTestId('player')).toBeVisible();
+  await expect(page.getByTestId('q-ref')).toHaveText('OG 620');
+  expect(asked).toContain('L’abandonner pour démarrer celle-ci ?');
+});

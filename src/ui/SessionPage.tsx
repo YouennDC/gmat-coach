@@ -140,7 +140,19 @@ export function SessionPage() {
     );
   if (!env) return <p class="muted">Chargement…</p>;
   if (finished) return <Results rec={finished} settings={env.settings} onClose={() => (setFinished(null), void load())} />;
-  if (!env.catalog) return <p class="notice small">Importe d’abord le pack privé (onglet Plus) : il contient les corrigés.</p>;
+  // Sans pack (mode libre, 9/12) : entraîneur, générateurs et révisions des questions générées restent jouables ;
+  // seules les questions des livres demandent le pack.
+  if (!env.catalog && !env.session) {
+    return (
+      <div class="composer">
+        <DrillCard settings={env.settings} />
+        <GeneratorsCard settings={env.settings} mode={preferredMode()} onStarted={() => void load()} />
+        <p class="notice small" data-testid="no-pack">
+          Questions des livres : importe d’abord le pack privé (onglet Plus), il contient les corrigés.
+        </p>
+      </div>
+    );
+  }
   if (env.session?.state === 'paused') {
     const s = env.session;
     return (
@@ -164,7 +176,14 @@ export function SessionPage() {
             </button>
           </div>
         </section>
-        <Composer env={env} onStarted={() => void load()} />
+        {env.catalog ? (
+          <Composer env={env} onStarted={() => void load()} />
+        ) : (
+          <div class="composer">
+            <DrillCard settings={env.settings} />
+            <GeneratorsCard settings={env.settings} mode={preferredMode()} onStarted={() => void load()} />
+          </div>
+        )}
       </>
     );
   }
@@ -174,7 +193,7 @@ export function SessionPage() {
         key={env.session.id}
         rec={env.session}
         settings={env.settings}
-        catalog={env.catalog}
+        catalog={env.catalog ?? []}
         onQuit={() => void load()}
         onFinish={(r) => setFinished(r)}
       />
@@ -243,6 +262,21 @@ function GeneratorsCard({ settings, mode, onStarted }: { settings: Settings; mod
   );
 }
 
+function DrillCard({ settings }: { settings: Settings }) {
+  return (
+    <section class="card" data-testid="drill-card">
+      <h2>Calcul mental (entraîneur)</h2>
+      <p class="muted small">
+        9 modules, niveaux 1–5 · Infini, Sprint 3 min ou Série de 20 ·{' '}
+        {DRILL_MODULES.filter((m) => settings.drill.selected.includes(m)).length} module(s) coché(s).
+      </p>
+      <a class="btn wide" href="#/seance/entraineur" data-testid="open-drill">
+        Ouvrir l’entraîneur
+      </a>
+    </section>
+  );
+}
+
 function Composer({ env, onStarted }: { env: Env; onStarted: () => void }) {
   const catalog = env.catalog!;
   const [f, setF] = useState<Filters>({ book: 'og', mode: 'range', range: '', parity: 'all', types: [], diffs: [], families: [], onlyNew: true, onlyFailed: false, count: 15 });
@@ -262,16 +296,7 @@ function Composer({ env, onStarted }: { env: Env; onStarted: () => void }) {
 
   return (
     <div class="composer">
-      <section class="card" data-testid="drill-card">
-        <h2>Calcul mental (entraîneur)</h2>
-        <p class="muted small">
-          9 modules, niveaux 1–5 · Infini, Sprint 3 min ou Série de 20 ·{' '}
-          {DRILL_MODULES.filter((m) => env.settings.drill.selected.includes(m)).length} module(s) coché(s).
-        </p>
-        <a class="btn wide" href="#/seance/entraineur" data-testid="open-drill">
-          Ouvrir l’entraîneur
-        </a>
-      </section>
+      <DrillCard settings={env.settings} />
       <GeneratorsCard settings={env.settings} mode={mode} onStarted={onStarted} />
       <section class="card">
         <h2>Composer une séance</h2>

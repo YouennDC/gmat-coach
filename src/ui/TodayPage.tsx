@@ -13,7 +13,8 @@ import { WeeklyReviewCard } from './LearningViews';
 import type { SessionRecord } from '../domain/session';
 import { formatFr } from '../domain/dates';
 import { decideCuts, markItemDone, parseRef, type CutProposal } from '../domain/schedule';
-import { buildToday, hm, withRecommendations, type TodayItem, type TodayView } from '../domain/today';
+import { buildFreeToday, buildToday, hm, withRecommendations, type TodayItem, type TodayView } from '../domain/today';
+import { WelcomeCard } from './Welcome';
 import { refLabel } from '../domain/books';
 import { usePlan } from './usePlan';
 import { resumeSession, startGeneratedSession, startReviews, startSession } from './sessionActions';
@@ -89,8 +90,11 @@ export function TodayPage() {
       </div>
     );
   }
-  const { ctx, plan, due, pendingDecisions } = data;
-  const retest = ctx.state.scenario === 'A' && ctx.today > TEST_A_DATE;
+  const { ctx, plan, due } = data;
+  // Mode « Sans plan » (9/12) : aucun élément ni jalon du plan, ni décision de scénario.
+  const noPlan = data.planMode.mode === 'free';
+  const pendingDecisions = noPlan ? [] : data.pendingDecisions;
+  const retest = !noPlan && ctx.state.scenario === 'A' && ctx.today > TEST_A_DATE;
   // Rappel d'export : s'il y a des données et que le dernier export date de plus de N jours (ou jamais).
   const last = ctx.settings.lastExportAt ? localDateOf(new Date(ctx.settings.lastExportAt), ctx.settings.timeZone) : null;
   const exportLate = ctx.done.size > 0 && (!last || daysBetween(last, ctx.today) > ctx.settings.exportReminderDays);
@@ -98,7 +102,7 @@ export function TodayPage() {
   let view: TodayView | null = null;
   let viewError: unknown = null;
   try {
-    view = withRecommendations(buildToday(plan, ctx, due), {
+    view = withRecommendations(noPlan ? buildFreeToday(ctx.today, due, ctx.catalog !== null) : buildToday(plan, ctx, due), {
       weakness: data.reco.weakness,
       catalog: ctx.catalog,
       infoOf: data.reco.infoOf,
@@ -125,12 +129,20 @@ export function TodayPage() {
                 <strong class="capitalize">{view.dateLabel}</strong>
                 <span class={`chip chip-${view.dayKind}`}>{view.dayLabel}</span>
               </div>
-              <div class="muted small">
-                {view.availableMinutes > 0 ? `${hm(view.availableMinutes)} disponibles` : 'Aucun temps GMAT prévu'}
-                {view.slots.length ? ` · ${view.slots.map((s) => s.replace('-', '–')).join(' ou ')}` : ''}
-                {view.weekId ? ` · semaine ${view.weekId}` : ''}
-              </div>
-              <div class="muted small">Scénario : {view.scenarioLabel}</div>
+              {noPlan ? (
+                <div class="muted small">
+                  Révisions, renfort et générateurs, sans plan ni jalons. Pour suivre le plan : <a href="#/plus">Plus › Réglages</a>.
+                </div>
+              ) : (
+                <>
+                  <div class="muted small">
+                    {view.availableMinutes > 0 ? `${hm(view.availableMinutes)} disponibles` : 'Aucun temps GMAT prévu'}
+                    {view.slots.length ? ` · ${view.slots.map((s) => s.replace('-', '–')).join(' ou ')}` : ''}
+                    {view.weekId ? ` · semaine ${view.weekId}` : ''}
+                  </div>
+                  <div class="muted small">Scénario : {view.scenarioLabel}</div>
+                </>
+              )}
             </section>
 
             {view.notices.map((n) => (
@@ -143,6 +155,11 @@ export function TodayPage() {
           <BlockError name="Plan du jour" error={viewError} onRetry={retryAll} />
         )}
 
+        {data.planMode.ask && (
+          <Guard name="Accueil" onRetry={retryAll}>
+            <WelcomeCard packCount={ctx.catalog?.length ?? null} onChosen={() => void reload()} />
+          </Guard>
+        )}
         <Guard name="Installation">
           <InstallCard />
         </Guard>
@@ -224,6 +241,8 @@ export function TodayPage() {
                     }
                   : it.kind === 'calc' && !it.done
                   ? () => (location.hash = '#/minute/calc')
+                  : it.kind === 'gen'
+                  ? () => (location.hash = '#/seance')
                   : it.session?.gen && !it.done
                   ? () =>
                       void startGeneratedSession({
@@ -257,7 +276,7 @@ export function TodayPage() {
       </div>
 
       <div>
-        {view?.proposal ? (
+        {view?.proposal && !noPlan ? (
           <Guard name="Proposition de coupe" onRetry={retryAll}>
             <CutCard
               proposal={view.proposal}
@@ -290,7 +309,7 @@ function TodoRow({ item, onDone, onStart }: { item: TodayItem; onDone?: (done: b
       </li>
     );
   }
-  const tag = { reviews: 'Révisions', milestone: 'Jalon', catchup: 'Rattrapage', session: 'Séance', renfort: 'Renfort', calc: 'Calcul mental', free: 'Temps libre', info: '' }[item.kind];
+  const tag = { reviews: 'Révisions', milestone: 'Jalon', catchup: 'Rattrapage', session: 'Séance', renfort: 'Renfort', calc: 'Calcul mental', gen: 'Générateurs', free: 'Temps libre', info: '' }[item.kind];
   return (
     <li class={`todo-item ${item.done ? 'done' : ''}`} data-kind={item.kind}>
       <div class="todo-head">
@@ -313,7 +332,7 @@ function TodoRow({ item, onDone, onStart }: { item: TodayItem; onDone?: (done: b
         {item.kind === 'free' ? null : item.kind !== 'milestone' || item.session?.kind === 'review' ? (
           onStart ? (
             <button class="btn primary" onClick={onStart}>
-              {item.kind === 'reviews' ? `Réviser (${item.reviews?.fit.length ?? 0})` : 'Démarrer'}
+              {item.kind === 'reviews' ? `Réviser (${item.reviews?.fit.length ?? 0})` : item.kind === 'gen' ? 'Ouvrir' : 'Démarrer'}
             </button>
           ) : item.session?.kind === 'filter' && !item.session.refs ? (
             <span class="muted small">Contenu choisi selon tes résultats : compose-la dans l’onglet Séance.</span>

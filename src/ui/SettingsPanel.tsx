@@ -3,7 +3,8 @@ import { db, getSettings, saveSettings } from '../db/db';
 import { TYPES, type QType } from '../domain/books';
 import { formatFr, isLocalDate } from '../domain/dates';
 import { SECTIONS } from '../domain/mocks';
-import { defaultSettings, type Settings } from '../domain/settings';
+import { defaultSettings, PLAN_MODE_LABEL, type Settings } from '../domain/settings';
+import { ModeChoice } from './Welcome';
 import { onDataChanged } from './platform';
 import { DRILL_LABEL, DRILL_MODULES } from '../gen/drill';
 import { refreshBadge, requestBadgePermission, setBadge, type BadgeResult } from './badge';
@@ -142,6 +143,13 @@ export function SettingsPanel() {
           Enregistré : {saved}.
         </p>
       )}
+
+      <h3>Mode</h3>
+      <p class="muted small">
+        {s.planMode === null ? 'Pas encore choisi : plan personnel par défaut. ' : ''}« Sans plan » masque les séances et jalons du plan dans
+        Aujourd’hui ; tes données (tentatives, carnet, cartes) ne changent pas.
+      </p>
+      <ModeChoice current={s.planMode} onChosen={(m) => setSaved(`mode « ${PLAN_MODE_LABEL[m]} »`)} />
 
       <h3>Cibles par question</h3>
       <div class="grid-4">
@@ -304,9 +312,9 @@ export function SettingsPanel() {
       <button
         class="btn"
         onClick={() => {
-          if (!window.confirm('Revenir à toutes les valeurs par défaut ? (La part du temps, « École prioritaire (deadline 15 janv.) » et la date du dernier export sont conservés.)')) return;
+          if (!window.confirm('Revenir à toutes les valeurs par défaut ? (Le mode, la part du temps, « École prioritaire (deadline 15 janv.) » et la date du dernier export sont conservés.)')) return;
           const d = defaultSettings();
-          void save({ ...d, timeShare: s.timeShare, schoolPriority: s.schoolPriority, lastExportAt: s.lastExportAt }, 'valeurs par défaut');
+          void save({ ...d, planMode: s.planMode, timeShare: s.timeShare, schoolPriority: s.schoolPriority, lastExportAt: s.lastExportAt }, 'valeurs par défaut');
         }}
       >
         Revenir aux valeurs par défaut
