@@ -16,7 +16,15 @@ import { checkMSRSet } from './msr-check.ts';
 import { derive, rng, type Rng } from './rng.ts';
 import type { MSRFormat, MSRItem, MSRQuestion, MSRStatement, MSRTab, MSRTabId, NamedError } from './types.ts';
 
-export const MSR_VERSION = 1;
+/**
+ * v2 (27/12) : moins de lignes aux niveaux 4–5, quatre scénarios et neuf familles de questions en plus
+ * (comparer, écart de coût, quantité modifiée, condition assouplie, remplaçant…).
+ * Les identifiants v1 restent rejouables à l'identique.
+ */
+export const MSR_VERSION = 2;
+export const MSR_SUPPORTED_VERSIONS = [1, 2];
+/** Version en cours de génération. */
+let modelVersion = MSR_VERSION;
 export const MSR_SET_SIZE = 3;
 
 // ---------------------------------------------------------------------------
@@ -221,6 +229,56 @@ const OFFER_SKINS: OfferSkin[] = [
     need: (q, t) => `We have ${num(q)} DNA samples to sequence, with all data returned within ${t} days.`,
   },
 ];
+/** Scénarios ajoutés en v2. */
+const OFFER_SKINS_V2: OfferSkin[] = [
+  ...OFFER_SKINS,
+  {
+    key: 'catering',
+    context: 'Conference catering',
+    vendor: 'caterer',
+    vendors: 'caterers',
+    item: 'meals',
+    thing: 'meals',
+    price: [14, 45],
+    table: 'Caterer quotes',
+    priceLabel: 'Price per meal',
+    minLabel: 'Minimum order (meals)',
+    daysLabel: 'Advance notice (days)',
+    daysName: 'advance notice',
+    ratingLabel: 'Hygiene score (1–5)',
+    ratingName: 'hygiene score',
+    from: 'Nora Lind, Event Coordinator',
+    to: 'Operations team',
+    subject: 'Lunch for the annual conference',
+    policyTitle: 'Event spending rules',
+    approver: 'the operations director',
+    names: ['Aroma', 'Basil & Co.', 'Copper Pot', 'Dill House', 'Ember Kitchen', 'Fennel', 'Garden Table', 'Hearth', 'Olive Grove', 'Saffron'],
+    need: (q, t) => `We need ${num(q)} meals for the conference, from a caterer that can confirm within ${t} days.`,
+  },
+  {
+    key: 'seedlings',
+    context: 'Reforestation seedlings',
+    vendor: 'nursery',
+    vendors: 'nurseries',
+    item: 'seedlings',
+    thing: 'oak seedlings',
+    price: [3, 12],
+    table: 'Nursery quotes',
+    priceLabel: 'Price per seedling',
+    minLabel: 'Minimum order (seedlings)',
+    daysLabel: 'Shipping time (days)',
+    daysName: 'shipping time',
+    ratingLabel: 'Survival score (1–5)',
+    ratingName: 'survival score',
+    from: 'Marco Silva, Forest Manager',
+    to: 'Supply office',
+    subject: 'Oak seedlings for the north slope',
+    policyTitle: 'Planting program rules',
+    approver: 'the regional director',
+    names: ['Acorn Farm', 'Birchwood', 'Cedar Hill', 'Deep Root', 'Evergreen', 'Fern Valley', 'Greenwood', 'Hillside', 'Leafline', 'Mossy Oak'],
+    need: (q, t) => `We need ${num(q)} oak seedlings, delivered within ${t} days of placing the order.`,
+  },
+];
 
 /** Ligne d'offre (unités internes : cents, dixièmes de note). */
 interface Offer {
@@ -262,6 +320,8 @@ interface OfferOpts {
   ignore?: Cond3[];
   strict?: boolean;
   rowShift?: boolean;
+  /** v2 : délai modifié par l'énoncé. */
+  deadline?: number;
 }
 
 function offerRows(w: OffersWorld, o: OfferOpts): Offer[] {
@@ -304,7 +364,7 @@ function offerOk(w: OffersWorld, i: number, o: OfferOpts = {}): boolean {
   const q = o.qty ?? w.q;
   const ig = o.ignore ?? [];
   const le = (a: number, b: number) => (o.strict ? a < b : a <= b);
-  return (ig.includes('days') || le(r.days, w.deadline)) && (ig.includes('rating') || le(w.minRating, r.rating)) && (ig.includes('min') || le(r.min, q));
+  return (ig.includes('days') || le(r.days, o.deadline ?? w.deadline)) && (ig.includes('rating') || le(w.minRating, r.rating)) && (ig.includes('min') || le(r.min, q));
 }
 
 const needsApproval = (w: OffersWorld, i: number, o: OfferOpts = {}) =>
@@ -323,8 +383,8 @@ function offerAblations(w: OffersWorld): Array<{ tab: MSRTabId; o: OfferOpts }> 
 }
 
 function makeOffers(r: Rng, level: number): OffersWorld | null {
-  const skin = r.pick(OFFER_SKINS);
-  const n = [0, 5, 6, r.int(6, 7), r.int(7, 8), r.int(8, 10)][level]!;
+  const skin = r.pick(modelVersion >= 2 ? OFFER_SKINS_V2 : OFFER_SKINS);
+  const n = modelVersion >= 2 ? [0, 5, 6, 6, r.int(6, 7), r.int(7, 8)][level]! : [0, 5, 6, r.int(6, 7), r.int(7, 8), r.int(8, 10)][level]!;
   const names = r.sample(skin.names, n).sort();
   const deadline = r.int(5, 12);
   const minRating = r.int(30, 42);
@@ -433,28 +493,28 @@ function offerFacts(w: OffersWorld): string[] {
   return f;
 }
 
-function offerExplainCost(w: OffersWorld, i: number): string {
+function offerExplainCost(w: OffersWorld, i: number, q = w.q): string {
   const s = w.skin;
   const r = offerRows(w, {})[i]!;
-  const sub = r.price * w.q;
-  const ti = tierIndex(w, w.q, {});
+  const sub = r.price * q;
+  const ti = tierIndex(w, q, {});
   const d = ti < 0 ? 0 : w.tiers[ti]!.pct;
   const after = sub - (sub * d) / 100;
-  const parts = [`${r.name}: ${money(r.price)} × ${num(w.q)} = ${money(sub)}.`];
+  const parts = [`${r.name}: ${money(r.price)} × ${num(q)} = ${money(sub)}.`];
   if (w.correction?.row === i && w.correction.field === 'price') parts.unshift(`The email corrects ${r.name}'s price to ${money(r.price)}.`);
   parts.push(
-    d ? `Discount ${d}% (${num(w.q)} ${s.item} is at least ${num(w.tiers[ti]!.at)}): ${money(after)}.` : `No volume discount (${num(w.q)} is below ${num(w.tiers[0]!.at)}).`,
+    d ? `Discount ${d}% (${num(q)} ${s.item} is at least ${num(w.tiers[ti]!.at)}): ${money(after)}.` : `No volume discount (${num(q)} is below ${num(w.tiers[0]!.at)}).`,
   );
   if (w.fee) parts.push(after < w.fee.below ? `${money(after)} is below ${money(w.fee.below)}: fee +${money(w.fee.amount)}.` : `No handling fee (${money(after)} is not below ${money(w.fee.below)}).`);
-  parts.push(`Total: ${money(offerCost(w, i))}.`);
+  parts.push(`Total: ${money(offerCost(w, i, { qty: q }))}.`);
   return parts.join(' ');
 }
 
-function offerExplainOk(w: OffersWorld, i: number): string {
+function offerExplainOk(w: OffersWorld, i: number, deadline = w.deadline): string {
   const r = offerRows(w, {})[i]!;
   const s = w.skin;
   const m = (b: boolean) => (b ? '✓' : '✗');
-  return `${r.name}: ${s.daysName} ${r.days} days (limit ${w.deadline}) ${m(r.days <= w.deadline)}; ${s.ratingName} ${tenths(r.rating)} (minimum ${tenths(w.minRating)}) ${m(r.rating >= w.minRating)}; minimum ${num(r.min)} (order ${num(w.q)}) ${m(r.min <= w.q)}.`;
+  return `${r.name}: ${s.daysName} ${r.days} days (limit ${deadline}) ${m(r.days <= deadline)}; ${s.ratingName} ${tenths(r.rating)} (minimum ${tenths(w.minRating)}) ${m(r.rating >= w.minRating)}; minimum ${num(r.min)} (order ${num(w.q)}) ${m(r.min <= w.q)}.`;
 }
 
 /** Erreur la plus probable d'un « non » / « oui » d'affirmation de conformité. */
@@ -657,7 +717,122 @@ function offerItems(w: OffersWorld, r: Rng): Record<string, () => Built<OfferOpt
     };
   };
 
-  return { cost, best: bestItem, count: countItem, comply, approval, determined };
+  // --- v2 -----------------------------------------------------------------
+  const yesNo = 'For each of the following statements, select Yes if it is true based on the information in the tabs. Otherwise, select No.';
+  const trueFalse = 'For each of the following statements, select True if it is true based on the information in the tabs. Otherwise, select False.';
+
+  const cheaper = (a: number, b: number, o: OfferOpts = {}) => offerCost(w, a, o) < offerCost(w, b, o);
+  /** Deux offres à comparer : de préférence là où un oubli (correction, frais) inverse l'ordre. */
+  const compare = (): Built<OfferOpts> | null => {
+    const pairs = r.shuffle(idx.flatMap((a) => idx.filter((b) => b !== a && Math.abs(offerCost(w, a) - offerCost(w, b)) >= 100).map((b) => [a, b] as const)));
+    const trap = (a: number, b: number): NamedError => {
+      const v = cheaper(a, b);
+      if (w.correction && cheaper(a, b, { uncorrected: true }) !== v) return 'override-missed';
+      if (w.fee && cheaper(a, b, { noFee: true }) !== v) return 'fee-misapplied';
+      return 'wrong-row';
+    };
+    const rank = (p: readonly [number, number]) => ({ 'override-missed': 0, 'fee-misapplied': 1 })[trap(...p) as string] ?? 2;
+    pairs.sort((x, y) => rank(x) - rank(y));
+    const chosen: Array<readonly [number, number]> = [];
+    for (const want of r.shuffle([true, false, r.chance(0.5)])) {
+      const p = pairs.find(([a, b]) => cheaper(a, b) === want && !chosen.some(([c, d]) => (a === c && b === d) || (a === d && b === c)));
+      if (!p) return null;
+      chosen.push(p);
+    }
+    const statements = chosen.map(([a, b]) => ({
+      text: `This order would cost less with ${w.rows[a]!.name} than with ${w.rows[b]!.name}.`,
+      answer: cheaper(a, b),
+      trap: trap(a, b),
+      explanation: `${w.rows[a]!.name}: ${money(offerCost(w, a))}; ${w.rows[b]!.name}: ${money(offerCost(w, b))}.`,
+    }));
+    return { item: stItem('compare', 'true-false', trueFalse, statements, statements.map((x) => x.explanation).join(' ')), solve: (o) => vec(chosen.map(([a, b]) => cheaper(a, b, o))) };
+  };
+
+  const failures = (i: number, o: OfferOpts = {}) => (['days', 'rating', 'min'] as Cond3[]).filter((c) => !offerOk(w, i, { ...o, ignore: [...(['days', 'rating', 'min'] as Cond3[]).filter((x) => x !== c), ...(o.ignore ?? [])] })).length;
+  const fails = (): Built<OfferOpts> | null => {
+    const rows = pick3((i) => failures(i) === 1, idx);
+    if (!rows) return null;
+    const order = r.shuffle(rows);
+    const statements = order.map((i) => ({
+      text: `${w.rows[i]!.name} fails exactly one of the requirements for this order.`,
+      answer: failures(i) === 1,
+      trap: (w.correction?.row === i && failures(i, { uncorrected: true }) !== failures(i) ? 'override-missed' : failures(i, { strict: true }) !== failures(i) ? 'strict-vs-inclusive' : 'miscount') as NamedError,
+      explanation: `${offerExplainOk(w, i)} Requirements not met: ${failures(i)}.`,
+    }));
+    return { item: stItem('fails', 'yes-no', yesNo, statements, statements.map((x) => x.explanation).join(' ')), solve: (o) => vec(order.map((i) => failures(i, o) === 1)) };
+  };
+
+  const gap = (): Built<OfferOpts> | null => {
+    const c = w.correction;
+    const a = c?.field === 'price' ? c.row : r.int(0, n - 1);
+    const b = r.pick(idx.filter((i) => i !== a));
+    const [x, y] = offerCost(w, a) > offerCost(w, b) ? [a, b] : [b, a];
+    const diff = (o: OfferOpts) => Math.abs(offerCost(w, x, o) - offerCost(w, y, o));
+    const correct = diff({});
+    if (correct < 1000) return null;
+    const cands: Array<[number, NamedError]> = [];
+    if (c) pushUnique(cands, diff({ uncorrected: true }), 'override-missed', correct);
+    if (w.fee) pushUnique(cands, diff({ noFee: true }), 'fee-misapplied', correct);
+    pushUnique(cands, diff({ noDiscount: true }), 'rule-ignored', correct);
+    if (w.fee) pushUnique(cands, correct + w.fee.amount, 'fee-misapplied', correct);
+    pushUnique(cands, diff({ tierShift: 1 }), 'wrong-tier', correct);
+    pushUnique(cands, diff({ tierShift: -1 }), 'wrong-tier', correct);
+    for (const i of idx.filter((i) => i !== x && i !== y)) pushUnique(cands, Math.abs(offerCost(w, x) - offerCost(w, i)), 'wrong-row', correct);
+    if (cands.length < 4) return null;
+    const opts: Opt[] = [[correct, null] as [number, NamedError | null], ...cands.slice(0, 4)].map(([v, e]) => ({ label: money(v), key: String(v), sort: v, err: e }));
+    const { item, optionKeys } = mcItem('gap', `How much more would this order cost with ${w.rows[x]!.name} than with ${w.rows[y]!.name}?`, opts, `${offerExplainCost(w, x)} ${offerExplainCost(w, y)} Difference: ${money(correct)}.`);
+    return { item, optionKeys, solve: (o) => String(diff(o)) };
+  };
+
+  const bigger = (): Built<OfferOpts> | null => {
+    const next = w.tiers.map((t) => t.at).find((t) => t > w.q);
+    // De préférence, une quantité qui change de palier de remise.
+    const q2 = next !== undefined && r.chance(0.7) ? next + 10 * r.int(0, 3) : w.q + 10 * r.int(2, 12);
+    const c = w.correction;
+    const i = c?.field === 'price' && r.chance(0.7) ? c.row : r.int(0, n - 1);
+    const at = (o: OfferOpts) => offerCost(w, i, { ...o, qty: q2 });
+    const correct = at({});
+    const row = offerRows(w, {})[i]!;
+    const ti = tierIndex(w, w.q, {});
+    const t2 = tierIndex(w, q2, {});
+    const cands: Array<[number, NamedError]> = [];
+    if (c) pushUnique(cands, at({ uncorrected: true }), 'override-missed', correct);
+    if (ti !== t2) pushUnique(cands, at({ tierShift: -1 }), 'wrong-tier', correct);
+    pushUnique(cands, at({ noDiscount: true }), 'rule-ignored', correct);
+    if (w.fee) pushUnique(cands, at({ feeToggle: true }), 'fee-misapplied', correct);
+    pushUnique(cands, offerCost(w, i) + row.price * (q2 - w.q), 'wrong-tier', correct);
+    pushUnique(cands, offerCost(w, i), 'rule-ignored', correct);
+    pushUnique(cands, at({ tierShift: 1 }), 'wrong-tier', correct);
+    for (const k of idx) if (k !== i) pushUnique(cands, offerCost(w, k, { qty: q2 }), 'wrong-row', correct);
+    if (cands.length < 4) return null;
+    const opts: Opt[] = [[correct, null] as [number, NamedError | null], ...cands.slice(0, 4)].map(([v, e]) => ({ label: money(v), key: String(v), sort: v, err: e }));
+    const { item, optionKeys } = mcItem('bigger', `If the order were increased to ${num(q2)} ${s.item} and placed with ${row.name}, what would be its total cost?`, opts, offerExplainCost(w, i, q2));
+    return { item, optionKeys, solve: (o) => String(at(o)) };
+  };
+
+  const relax = (): Built<OfferOpts> | null => {
+    const later = [...new Set(offerRows(w, {}).map((x) => x.days))].filter((d) => d > w.deadline);
+    const d2 = later.length && r.chance(0.8) ? r.pick(later) : w.deadline + r.int(1, 4);
+    const at = (o: OfferOpts) => count({ ...o, deadline: d2 });
+    const correct = at({});
+    const cands: Array<[number, NamedError]> = [];
+    if (w.correction) pushUnique(cands, at({ uncorrected: true }), 'override-missed', correct);
+    pushUnique(cands, count({}), 'rule-ignored', correct);
+    pushUnique(cands, at({ strict: true }), 'strict-vs-inclusive', correct);
+    for (const c of ['rating', 'min', 'days'] as Cond3[]) pushUnique(cands, at({ ignore: [c] }), 'missed-requirement', correct);
+    for (const d of [1, -1, 2, -2, 3]) if (correct + d <= n) pushUnique(cands, correct + d, 'miscount', correct);
+    if (cands.length < 4) return null;
+    const opts: Opt[] = [[correct, null] as [number, NamedError | null], ...cands.slice(0, 4)].map(([v, e]) => ({ label: String(v), key: String(v), sort: v, err: e }));
+    const { item, optionKeys } = mcItem(
+      'relax',
+      `If the time limit in the email were ${d2} days instead of ${w.deadline} and nothing else changed, how many of the ${n} ${s.vendors} would meet all of the requirements for this order?`,
+      opts,
+      `${idx.map((i) => offerExplainOk(w, i, d2)).join(' ')} Total: ${correct}.`,
+    );
+    return { item, optionKeys, solve: (o) => String(at(o)) };
+  };
+
+  return { cost, best: bestItem, count: countItem, comply, approval, determined, compare, fails, gap, bigger, relax };
 }
 
 // ---------------------------------------------------------------------------
@@ -696,6 +871,8 @@ interface ScreenSkin {
   subject: string;
   policyTitle: string;
   names: string[];
+  /** v2 : « If … were accepted » (condition du courriel assouplie au seuil t). */
+  relax: (t: number) => string;
 }
 
 interface ScreenWorld {
@@ -731,9 +908,13 @@ interface ScreenOpts {
   n?: number;
   shift?: number;
   noRank?: boolean;
+  /** v2 : seuil de la condition du courriel modifié par l'énoncé ; ligne retirée. */
+  relaxed?: number;
+  drop?: number;
 }
 
-const SCREEN_SKINS: Record<'grants' | 'staffing' | 'quality', ScreenSkin> = {
+type ScreenKey = 'grants' | 'staffing' | 'quality' | 'scholarships' | 'venues';
+const SCREEN_SKINS: Record<ScreenKey, ScreenSkin> = {
   grants: {
     key: 'grants',
     context: 'Community environment grants',
@@ -755,6 +936,7 @@ const SCREEN_SKINS: Record<'grants' | 'staffing' | 'quality', ScreenSkin> = {
     subject: 'Budget for this funding round',
     policyTitle: 'Funding rules',
     names: ['Air Monitors', 'Bike Lanes', 'Coastal Dunes', 'Compost Hub', 'Pollinator Park', 'Rain Barrels', 'River Cleanup', 'School Gardens', 'Solar Classrooms', 'Tree Corridor', 'Water Testing', 'Wetland Survey'],
+    relax: (t) => `projects lasting up to ${t} months`,
   },
   staffing: {
     key: 'staffing',
@@ -777,6 +959,7 @@ const SCREEN_SKINS: Record<'grants' | 'staffing' | 'quality', ScreenSkin> = {
     subject: 'Saturday ICU shift',
     policyTitle: 'Staffing policy',
     names: ['Alvarez', 'Brooks', 'Chen', 'Dubois', 'Evans', 'Fischer', 'Garcia', 'Hughes', 'Ito', 'Jensen', 'Kowalski', 'Larsen'],
+    relax: (t) => `nurses with certification level ${t} or higher`,
   },
   quality: {
     key: 'quality',
@@ -799,6 +982,53 @@ const SCREEN_SKINS: Record<'grants' | 'staffing' | 'quality', ScreenSkin> = {
     subject: "This week's shipment",
     policyTitle: 'Release standards',
     names: ['Lot 101', 'Lot 102', 'Lot 103', 'Lot 104', 'Lot 105', 'Lot 106', 'Lot 107', 'Lot 108', 'Lot 109', 'Lot 110', 'Lot 111', 'Lot 112'],
+    relax: (t) => `lots produced within the last ${t} days`,
+  },
+  scholarships: {
+    key: 'scholarships',
+    context: 'Student scholarship fund',
+    entity: 'applicant',
+    entities: 'applicants',
+    table: 'Scholarship applications',
+    rowHeader: 'Applicant',
+    columns: [
+      { label: 'Award requested ($ hundreds)', decimals: 0 },
+      { label: 'Grade average (0–4)', decimals: 1, div: 10 },
+      { label: 'Volunteer hours', decimals: 0 },
+      { label: 'Essay score', decimals: 0 },
+    ],
+    eligible: 'qualifies for a scholarship',
+    selected: 'receives a scholarship',
+    valueName: 'total amount granted',
+    from: 'Helen Osei, Fund Administrator',
+    to: 'Selection panel',
+    subject: 'This year\'s scholarships',
+    policyTitle: 'Fund rules',
+    names: ['Abbott', 'Bianchi', 'Castro', 'Dahl', 'Eriksen', 'Fontaine', 'Gupta', 'Haddad', 'Iwata', 'Jones', 'Keller', 'Lopes'],
+    relax: (t) => `applicants with at least ${t} volunteer hours`,
+  },
+  venues: {
+    key: 'venues',
+    context: 'Conference venue rental',
+    entity: 'venue',
+    entities: 'venues',
+    table: 'Available venues',
+    rowHeader: 'Venue',
+    columns: [
+      { label: 'Seats', decimals: 0 },
+      { label: 'Distance from station (km)', decimals: 1, div: 10 },
+      { label: 'Daily rate', decimals: 0, prefix: '$' },
+      { label: 'Visitor score (0–100)', decimals: 0 },
+    ],
+    eligible: 'meets all of the venue requirements',
+    selected: 'is rented for the conference',
+    valueName: 'total rent for the conference',
+    from: 'Aiko Mori, Conference Director',
+    to: 'Logistics team',
+    subject: 'Venues for the spring conference',
+    policyTitle: 'Rental guidelines',
+    names: ['Arcadia Hall', 'Beacon Center', 'Civic Forum', 'Dockside', 'Elm Theater', 'Foundry', 'Grand Pavilion', 'Harbor House', 'Inkwell', 'Jubilee Hall', 'Kingsway', 'Lantern Room'],
+    relax: (t) => `venues with at least ${t} seats`,
   },
 };
 
@@ -810,7 +1040,8 @@ function sRows(w: ScreenWorld, o: ScreenOpts): number[][] {
 
 const shiftOf = (w: ScreenWorld, o: ScreenOpts) => o.shift ?? w.shift;
 
-function condOk(c: Cond, row: number[], shift: number, strict: boolean): boolean {
+function condOk(cond: Cond, row: number[], shift: number, strict: boolean, relaxed?: number): boolean {
+  const c = relaxed !== undefined && cond.home === 'email' ? { ...cond, t: relaxed } : cond;
   const lhs = c.den !== undefined ? row[c.attr]! * c.scale! : row[c.attr]! + (c.addShift ? shift : 0);
   const rhs = c.den !== undefined ? c.t * row[c.den]! : c.t;
   if (c.cmp === '<=') return strict ? lhs < rhs : lhs <= rhs;
@@ -819,12 +1050,12 @@ function condOk(c: Cond, row: number[], shift: number, strict: boolean): boolean
 
 function sOk(w: ScreenWorld, i: number, o: ScreenOpts = {}): boolean {
   const row = sRows(w, o)[i]!;
-  return w.conds.every((c) => (o.ignore ?? []).includes(c.id) || condOk(c, row, shiftOf(w, o), !!o.strict));
+  return w.conds.every((c) => (o.ignore ?? []).includes(c.id) || condOk(c, row, shiftOf(w, o), !!o.strict, o.relaxed));
 }
 
 function selected(w: ScreenWorld, o: ScreenOpts = {}): number[] {
   const rows = sRows(w, o);
-  const el = range(w.rows.length).filter((i) => sOk(w, i, o));
+  const el = range(w.rows.length).filter((i) => i !== o.drop && sOk(w, i, o));
   if (!o.noRank) {
     const desc = w.rankDesc !== !!o.reverseRank;
     el.sort((a, b) => (rows[a]![w.rankAttr]! - rows[b]![w.rankAttr]!) * (desc ? -1 : 1));
@@ -860,9 +1091,9 @@ function screenAblations(w: ScreenWorld): Array<{ tab: MSRTabId; o: ScreenOpts }
 }
 
 function makeScreen(r: Rng, level: number): ScreenWorld | null {
-  const key = r.pick(['grants', 'staffing', 'quality'] as const);
+  const key: ScreenKey = r.pick(modelVersion >= 2 ? (['grants', 'staffing', 'quality', 'scholarships', 'venues'] as const) : (['grants', 'staffing', 'quality'] as const));
   const skin = SCREEN_SKINS[key];
-  const n = [0, 5, 6, r.int(7, 8), r.int(8, 10), r.int(10, 12)][level]!;
+  const n = modelVersion >= 2 ? [0, 5, 6, r.int(6, 7), 7, r.int(7, 8)][level]! : [0, 5, 6, r.int(7, 8), r.int(8, 10), r.int(10, 12)][level]!;
   const names = key === 'quality' ? skin.names.slice(0, n) : r.sample(skin.names, n).sort();
   let rows: number[][];
   let conds: Cond[];
@@ -933,6 +1164,57 @@ function makeScreen(r: Rng, level: number): ScreenWorld | null {
     valueOf = (row, s) => row[2]! * s;
     fmtValue = (v) => `$${num(v)}`;
     unknown = 'shift';
+  } else if (key === 'scholarships') {
+    const cap_ = 5 * r.int(6, 12);
+    const grade = r.int(27, 34);
+    const hours = 10 * r.int(2, 6);
+    const scores = r.sample(range(45).map((k) => 54 + k), n);
+    rows = range(n).map((k) => {
+      const good = r.chance(0.6);
+      return [5 * (good ? r.int(3, cap_ / 5) : r.int(3, 16)), good ? r.int(grade, 40) : r.int(20, 40), 5 * (good ? r.int(hours / 5, 20) : r.int(1, 20)), scores[k]!];
+    });
+    conds = [
+      { id: 'cap', attr: 0, cmp: '<=', t: cap_, home: 'policy', show: (row) => `request $${row[0]} hundred (maximum $${cap_} hundred) ${row[0]! <= cap_ ? '✓' : '✗'}` },
+      { id: 'grade', attr: 1, cmp: '>=', t: grade, home: 'policy', show: (row) => `grade average ${tenths(row[1]!)} (minimum ${tenths(grade)}) ${row[1]! >= grade ? '✓' : '✗'}` },
+      { id: 'hours', attr: 2, cmp: '>=', t: hours, home: 'email', show: (row) => `${row[2]} volunteer hours (minimum ${hours}) ${row[2]! >= hours ? '✓' : '✗'}` },
+    ];
+    rankAttr = 3;
+    rankDesc = true;
+    const elig = range(n).filter((i) => conds.every((c) => condOk(c, rows[i]!, 0, false)));
+    const total = elig.reduce((s, i) => s + rows[i]![0]!, 0);
+    const limit = 10 * Math.max(3, Math.round((total * (0.45 + 0.3 * r.next())) / 10));
+    select = { kind: 'budget', attr: 0, limit };
+    email = [`The fund can grant a total of $${num(limit)} hundred this year.`, `Our donors ask that every recipient have at least ${hours} volunteer hours.`];
+    policy = [`An applicant may request at most $${cap_} hundred.`, `Applicants need a grade average of at least ${tenths(grade)}.`];
+    rankRule = `Scholarships are granted in order of essay score, highest first. A scholarship is granted only if the full request fits within the remaining funds; if it does not fit, it is skipped and the next applicant is considered.`;
+    valueOf = (row) => row[0]!;
+    fmtValue = (v) => `$${num(v)} hundred`;
+    unknown = 'limit';
+  } else if (key === 'venues') {
+    shift = r.int(2, 5);
+    const seats = 50 * r.int(4, 10);
+    const km = 5 * r.int(3, 8);
+    const score = 5 * r.int(12, 16);
+    const rates = r.sample(range(40).map((k) => 600 + 50 * k), n);
+    rows = range(n).map((k) => {
+      const good = r.chance(0.6);
+      return [10 * (good ? r.int(seats / 10, 70) : r.int(15, 70)), good ? r.int(3, km) : r.int(3, 70), rates[k]!, good ? r.int(score, 98) : r.int(45, 98)];
+    });
+    conds = [
+      { id: 'seats', attr: 0, cmp: '>=', t: seats, home: 'email', show: (row) => `${row[0]} seats (minimum ${seats}) ${row[0]! >= seats ? '✓' : '✗'}` },
+      { id: 'km', attr: 1, cmp: '<=', t: km, home: 'policy', show: (row) => `${tenths(row[1]!)} km (maximum ${tenths(km)}) ${row[1]! <= km ? '✓' : '✗'}` },
+      { id: 'score', attr: 3, cmp: '>=', t: score, home: 'policy', show: (row) => `visitor score ${row[3]} (minimum ${score}) ${row[3]! >= score ? '✓' : '✗'}` },
+    ];
+    rankAttr = 2;
+    rankDesc = false;
+    const need = r.int(2, Math.max(2, Math.min(3, n - 3)));
+    select = { kind: 'count', n: need };
+    email = [`We need ${need} venues for a ${shift}-day conference in the spring.`, `Because of the number of participants, each venue must have at least ${seats} seats.`];
+    policy = [`A venue must be at most ${tenths(km)} km from the station.`, `Only venues with a visitor score of at least ${score} may be rented.`];
+    rankRule = `When more venues qualify than are needed, those with the lowest daily rates are rented.`;
+    valueOf = (row, s) => row[2]! * s;
+    fmtValue = (v) => `$${num(v)}`;
+    unknown = 'shift';
   } else {
     const rateT = r.pick([10, 15, 20, 25]); // dixièmes de pour cent
     const purity = r.int(975, 990);
@@ -995,10 +1277,10 @@ function makeScreen(r: Rng, level: number): ScreenWorld | null {
     const base = c.t - (c.addShift ? shift : 0);
     const passes = condOk(c, rows[row]!, shift, false);
     // Pas de la colonne : multiples de 5 (montants, %), de 3 (mois), dixièmes (pureté), unités ailleurs.
-    const unit = key === 'grants' ? (c.attr === 2 ? 3 : 5) : 1;
+    const unit = key === 'grants' ? (c.attr === 2 ? 3 : 5) : key === 'scholarships' ? (c.attr === 1 ? 1 : 5) : key === 'venues' ? (c.attr === 0 ? 10 : 1) : 1;
     const step = unit * (key === 'quality' ? r.int(2, 12) : r.int(1, 3));
     const value = c.cmp === '<=' ? (passes ? base + step : base - step) : passes ? base - step : base + step;
-    if (value <= 0 || value === old) return null;
+    if (value <= 0 || value === old || (key === 'scholarships' && c.attr === 1 && value > 40)) return null;
     w.correction = { row, attr: c.attr, value, old };
   }
   const el = range(n).filter((i) => sOk(w, i));
@@ -1042,11 +1324,13 @@ function screenFacts(w: ScreenWorld): string[] {
   for (const c of w.conds) {
     if (c.den !== undefined) f.push(`${tenths(c.t)}%`);
     else if (c.attr === 2 && w.skin.key === 'quality') f.push(`${tenths(c.t)}%`);
+    else if (w.skin.columns[c.attr]!.div) f.push(tenths(c.t));
     else f.push(String(c.t));
   }
   if (w.select.kind === 'budget') f.push(num(w.select.limit));
   else f.push(String(w.select.n));
   if (w.skin.key === 'staffing') f.push(`${w.shift}-hour`);
+  if (w.skin.key === 'venues') f.push(`${w.shift}-day`);
   return f;
 }
 
@@ -1062,7 +1346,7 @@ function screenExplainSel(w: ScreenWorld): string {
   el.sort((a, b) => (rows[a]![w.rankAttr]! - rows[b]![w.rankAttr]!) * (w.rankDesc ? -1 : 1));
   const s = w.skin;
   const lines = el.map((i) => `${w.names[i]} (${s.columns[w.rankAttr]!.label.toLowerCase()} ${colText(w, w.rankAttr, rows[i]![w.rankAttr]!)})${sel.includes(i) ? ' ✓' : ' —'}`);
-  const tail = w.select.kind === 'budget' ? ` Budget $${num(w.select.limit)} thousand: a request that does not fit is skipped.` : ` Only the first ${w.select.n} are selected.`;
+  const tail = w.select.kind === 'budget' ? ` Budget ${w.fmtValue(w.select.limit)}: a request that does not fit is skipped.` : ` Only the first ${w.select.n} are selected.`;
   return `Eligible ${s.entities} in ranking order: ${lines.join(', ')}.${tail}`;
 }
 
@@ -1162,9 +1446,15 @@ function screenItems(w: ScreenWorld, r: Rng): Record<string, () => Built<ScreenO
     if (w.unknown === 'limit' && w.select.kind === 'budget') {
       const b = w.select.limit;
       dom = [...new Set([b - 10 * r.int(2, 6), b, b + 10 * r.int(2, 6)])].filter((x) => x > 0).sort((a, b2) => a - b2);
-      text = `Suppose instead that the budget has not been confirmed: it will be ${dom.slice(0, -1).map((v) => `$${num(v)}`).join(', ')} or $${num(dom.at(-1)!)} thousand, and all other information is unchanged.`;
+      const money_ = s.key === 'scholarships' ? 'hundred' : 'thousand';
+      text = `Suppose instead that the budget has not been confirmed: it will be ${dom.slice(0, -1).map((v) => `$${num(v)}`).join(', ')} or $${num(dom.at(-1)!)} ${money_}, and all other information is unchanged.`;
       at = (v) => ({ limit: v });
-      showV = (v) => `$${num(v)}k`;
+      showV = (v) => (s.key === 'scholarships' ? `$${num(v)} hundred` : `$${num(v)}k`);
+    } else if (s.key === 'venues') {
+      dom = r.sample([2, 3, 4, 5, 6], r.int(2, 3)).sort((a, b) => a - b);
+      text = `Suppose instead that the length of the conference has not been fixed: it will be ${dom.slice(0, -1).join(', ')} or ${dom.at(-1)} days, and all other information is unchanged.`;
+      at = (v) => ({ shift: v });
+      showV = (v) => `${v} days`;
     } else if (w.unknown === 'shift') {
       dom = r.sample([4, 6, 8, 10, 12], r.int(2, 3)).sort((a, b) => a - b);
       text = `Suppose instead that the length of the shift has not been fixed: it will be ${dom.slice(0, -1).join(', ')} or ${dom.at(-1)} hours, and all other information is unchanged.`;
@@ -1216,7 +1506,96 @@ function screenItems(w: ScreenWorld, r: Rng): Record<string, () => Built<ScreenO
     };
   };
 
-  return { count: countItem, eligible, selected: selectedItem, total, determined };
+  // --- v2 -----------------------------------------------------------------
+  const failures = (i: number, o: ScreenOpts = {}) => w.conds.filter((c) => !sOk(w, i, { ...o, ignore: [...w.conds.filter((x) => x !== c).map((x) => x.id), ...(o.ignore ?? [])] })).length;
+  const fails = (): Built<ScreenOpts> | null => {
+    const rows = pick3((i) => failures(i) === 1);
+    if (!rows) return null;
+    const statements = rows.map((i) => ({
+      text: `${w.names[i]} fails exactly one of the requirements.`,
+      answer: failures(i) === 1,
+      trap: (w.correction?.row === i && failures(i, { uncorrected: true }) !== failures(i) ? 'override-missed' : failures(i, { strict: true }) !== failures(i) ? 'strict-vs-inclusive' : 'miscount') as NamedError,
+      explanation: `${screenExplainOk(w, i)} Requirements not met: ${failures(i)}.`,
+    }));
+    return {
+      item: stItem('fails', 'yes-no', 'For each of the following statements, select Yes if it is true based on the information in the tabs. Otherwise, select No.', statements, statements.map((x) => x.explanation).join(' ')),
+      solve: (o) => vec(rows.map((i) => failures(i, o) === 1)),
+    };
+  };
+
+  /** Compte parmi 5 options : bonne valeur, étapes ratées, puis valeurs voisines. */
+  const countOptions = (correct: number, cands: Array<[number, NamedError]>): Opt[] | null => {
+    for (const d of [1, -1, 2, -2, 3, 4]) if (correct + d <= n) pushUnique(cands, correct + d, 'miscount', correct);
+    return cands.length < 4 ? null : [[correct, null] as [number, NamedError | null], ...cands.slice(0, 4)].map(([v, e]) => ({ label: String(v), key: String(v), sort: v, err: e }));
+  };
+
+  const leftOut = (): Built<ScreenOpts> | null => {
+    const at = (o: ScreenOpts) => count(o) - selected(w, o).length;
+    const correct = at({});
+    const cands: Array<[number, NamedError]> = [];
+    if (w.correction) pushUnique(cands, at({ uncorrected: true }), 'override-missed', correct);
+    if (w.select.kind === 'budget') pushUnique(cands, at({ stopRule: true }), 'skip-rule', correct);
+    pushUnique(cands, n - selected(w).length, 'failed-requirement', correct);
+    pushUnique(cands, at({ strict: true }), 'strict-vs-inclusive', correct);
+    for (const c of w.conds) pushUnique(cands, at({ ignore: [c.id] }), 'missed-requirement', correct);
+    const opts = countOptions(correct, cands);
+    if (!opts) return null;
+    const { item, optionKeys } = mcItem('left-out', `How many of the ${n} ${s.entities} meet all of the requirements but are not selected?`, opts, `${screenExplainSel(w)} Not selected: ${correct}.`);
+    return { item, optionKeys, solve: (o) => String(at(o)) };
+  };
+
+  const relax = (): Built<ScreenOpts> | null => {
+    const c = w.conds.find((x) => x.home === 'email')!;
+    const vals = sRows(w, {}).map((row) => row[c.attr]!);
+    const beyond = [...new Set(vals)].filter((v) => v > 0 && (c.cmp === '<=' ? v > c.t : v < c.t));
+    if (!beyond.length) return null;
+    const t = r.pick(beyond);
+    const at = (o: ScreenOpts) => count({ ...o, relaxed: t });
+    const correct = at({});
+    const cands: Array<[number, NamedError]> = [];
+    if (w.correction) pushUnique(cands, at({ uncorrected: true }), 'override-missed', correct);
+    pushUnique(cands, count({}), 'rule-ignored', correct);
+    pushUnique(cands, at({ strict: true }), 'strict-vs-inclusive', correct);
+    for (const x of w.conds) pushUnique(cands, at({ ignore: [x.id] }), 'missed-requirement', correct);
+    const opts = countOptions(correct, cands);
+    if (!opts) return null;
+    const others = w.conds.filter((x) => x !== c);
+    const lines = idx.map((i) => {
+      const row = sRows(w, {})[i]!;
+      return `${w.names[i]}: ${s.columns[c.attr]!.label.replace(/ \(.*\)$/, '').toLowerCase()} ${colText(w, c.attr, row[c.attr]!)} ${condOk(c, row, w.shift, false, t) ? '✓' : '✗'}; ${others.map((x) => x.show(row, w.shift)).join('; ')}.`;
+    });
+    const { item, optionKeys } = mcItem('relax', `If ${s.relax(t)} were accepted and nothing else changed, how many of the ${n} ${s.entities} would meet all of the requirements?`, opts, `${lines.join(' ')} Total: ${correct}.`);
+    return { item, optionKeys, solve: (o) => String(at(o)) };
+  };
+
+  const replace = (): Built<ScreenOpts> | null => {
+    const out = r.pick(selected(w));
+    /** Seule nouvelle ligne retenue quand `out` se retire ; −1 si ce n'est pas un remplacement un pour un. */
+    const at = (o: ScreenOpts): number => {
+      const before = selected(w, o);
+      const after = selected(w, { ...o, drop: out });
+      const fresh = after.filter((i) => !before.includes(i));
+      return fresh.length === 1 && before.every((i) => i === out || after.includes(i)) ? fresh[0]! : -1;
+    };
+    const correct = at({});
+    if (correct < 0) return null;
+    const errs = new Map<number, NamedError>();
+    const add = (i: number, e: NamedError) => {
+      if (i >= 0 && i !== correct && i !== out && !errs.has(i)) errs.set(i, e);
+    };
+    if (w.correction) add(at({ uncorrected: true }), 'override-missed');
+    add(at({ reverseRank: true }), 'rank-order');
+    for (const c of w.conds) add(at({ ignore: [c.id] }), 'missed-requirement');
+    add(at({ strict: true }), 'strict-vs-inclusive');
+    for (const i of r.shuffle(idx)) if (!selected(w).includes(i)) add(i, sOk(w, i) ? 'rank-order' : 'failed-requirement');
+    for (const i of r.shuffle(idx)) add(i, 'wrong-row');
+    if (errs.size < 4) return null;
+    const opts: Opt[] = [[correct, null] as [number, NamedError | null], ...[...errs.entries()].slice(0, 4)].map(([i, e]) => ({ label: w.names[i]!, key: String(i), sort: i, err: e }));
+    const { item, optionKeys } = mcItem('replace', `If ${w.names[out]} withdrew and nothing else changed, which ${s.entity} would be selected in its place?`, opts, `${screenExplainSel(w)} Without ${w.names[out]}, the next one that can be selected is ${w.names[correct]}.`);
+    return { item, optionKeys, solve: (o) => String(at(o)) };
+  };
+
+  return { count: countItem, eligible, selected: selectedItem, total, determined, fails, 'left-out': leftOut, relax, replace };
 }
 
 // ---------------------------------------------------------------------------
@@ -1237,6 +1616,24 @@ const PLANS: Record<'offers' | 'screen', Record<number, { must: string[]; pool: 
     3: { must: [], pool: ['total', 'selected', 'eligible', 'count'] },
     4: { must: ['determined'], pool: ['total', 'selected', 'eligible', 'count'] },
     5: { must: ['determined'], pool: ['total', 'selected', 'eligible', 'count'] },
+  },
+};
+
+/** v2 : au moins 5 familles par niveau ; l'enchaînement s'allonge avec le niveau. */
+export const MSR_PLANS_V2: typeof PLANS = {
+  offers: {
+    1: { must: [], pool: ['count', 'cost', 'comply', 'fails', 'compare'] },
+    2: { must: [], pool: ['best', 'cost', 'comply', 'count', 'fails', 'compare'] },
+    3: { must: [], pool: ['best', 'cost', 'compare', 'gap', 'bigger', 'relax', 'fails'] },
+    4: { must: ['determined'], pool: ['best', 'approval', 'gap', 'bigger', 'relax', 'compare'] },
+    5: { must: ['determined'], pool: ['best', 'approval', 'gap', 'bigger', 'relax'] },
+  },
+  screen: {
+    1: { must: [], pool: ['count', 'eligible', 'selected', 'fails', 'left-out'] },
+    2: { must: [], pool: ['count', 'eligible', 'selected', 'fails', 'left-out', 'total'] },
+    3: { must: [], pool: ['total', 'selected', 'fails', 'left-out', 'relax', 'replace'] },
+    4: { must: ['determined'], pool: ['total', 'selected', 'left-out', 'relax', 'replace'] },
+    5: { must: ['determined'], pool: ['total', 'selected', 'relax', 'replace'] },
   },
 };
 
@@ -1302,6 +1699,7 @@ export interface MSRSet {
   facts: string[];
   /** Valeurs du tableau (unités d'affichage), pour le contrôle d'aller-retour. */
   hasCorrection: boolean;
+  version: number;
 }
 
 const DIAG: Record<string, number> = {};
@@ -1321,19 +1719,19 @@ function buildMSRSet(level: number, seed: number): MSRSet | null {
   if (r.chance(0.5)) {
     const w = makeOffers(r, level);
     if (!w) return reject('offres : monde');
-    const built = pickItems(r, offerItems(w, r), PLANS.offers[level]!);
+    const built = pickItems(r, offerItems(w, r), (modelVersion >= 2 ? MSR_PLANS_V2 : PLANS).offers[level]!);
     if (!built) return reject('offres : questions');
     const why = validateBuilt(built, {}, offerAblations(w), w.correction ? { uncorrected: true } : null);
     if (why) return reject(`offres : ${why}`);
-    return { level, seed, context: w.skin.context, family: 'offers', tabs: offerTabs(w), items: built.map((b) => b.item), facts: offerFacts(w), hasCorrection: !!w.correction };
+    return { level, seed, context: w.skin.context, family: 'offers', tabs: offerTabs(w), items: built.map((b) => b.item), facts: offerFacts(w), hasCorrection: !!w.correction, version: modelVersion };
   }
   const w = makeScreen(r, level);
   if (!w) return reject('sélection : monde');
-  const built = pickItems(r, screenItems(w, r), PLANS.screen[level]!);
+  const built = pickItems(r, screenItems(w, r), (modelVersion >= 2 ? MSR_PLANS_V2 : PLANS).screen[level]!);
   if (!built) return reject('sélection : questions');
   const why = validateBuilt(built, {}, screenAblations(w), w.correction ? { uncorrected: true } : null);
   if (why) return reject(`sélection : ${why}`);
-  return { level, seed, context: w.skin.context, family: 'screen', tabs: screenTabs(w), items: built.map((b) => b.item), facts: screenFacts(w), hasCorrection: !!w.correction };
+  return { level, seed, context: w.skin.context, family: 'screen', tabs: screenTabs(w), items: built.map((b) => b.item), facts: screenFacts(w), hasCorrection: !!w.correction, version: modelVersion };
 }
 
 /**
@@ -1346,19 +1744,25 @@ export function generateMSRSetOnce(level: number, seed: number, opts: MSRGenOpti
   return checkMSRSet(set.tabs, set.items).ok ? set : reject(`${set.family === 'offers' ? 'offres' : 'sélection'} : désaccord du résolveur indépendant`);
 }
 
-/** Ensemble valide à partir d'une graine (essais dérivés si une contrainte échoue). */
-export function generateMSRSet(level: number, seed: number, maxTries = 40, opts: MSRGenOptions = {}): { set: MSRSet; tries: number } | null {
-  for (let k = 0; k < maxTries; k++) {
-    const set = generateMSRSetOnce(level, derive(seed, k), opts);
-    if (set) return { set, tries: k + 1 };
+/** Ensemble valide à partir d'une graine (essais dérivés si une contrainte échoue) ; `version` 1 pour rejouer une ancienne question. */
+export function generateMSRSet(level: number, seed: number, maxTries = 80, opts: MSRGenOptions = {}, version: number = MSR_VERSION): { set: MSRSet; tries: number } | null {
+  const before = modelVersion;
+  modelVersion = version;
+  try {
+    for (let k = 0; k < maxTries; k++) {
+      const set = generateMSRSetOnce(level, derive(seed, k), opts);
+      if (set) return { set, tries: k + 1 };
+    }
+    return null;
+  } finally {
+    modelVersion = before;
   }
-  return null;
 }
 
-export const msrId = (level: number, seed: number, index: number) => `gen:msr:${MSR_VERSION}:${level}:${seed}:${index}`;
+const msrId = (version: number, level: number, seed: number, index: number) => `gen:msr:${version}:${level}:${seed}:${index}`;
 
 export function msrQuestion(set: MSRSet, index: number): MSRQuestion {
-  return { kind: 'MSR', id: msrId(set.level, set.seed, index), level: set.level, seed: set.seed, index, context: set.context, tabs: set.tabs, item: set.items[index]! };
+  return { kind: 'MSR', id: msrId(set.version, set.level, set.seed, index), level: set.level, seed: set.seed, index, context: set.context, tabs: set.tabs, item: set.items[index]! };
 }
 
 /** Libellés des deux réponses d'une affirmation. */

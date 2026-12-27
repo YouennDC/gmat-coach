@@ -178,7 +178,7 @@ test('question douteuse (MSR) : après correction, puis avant de répondre ; « 
   await expect(panel.getByTestId('copy-status')).toBeVisible();
   if (info.project.name === 'android-pixel7') {
     const clip = await page.evaluate(() => navigator.clipboard.readText());
-    expect(clip).toContain('gen:msr:1:');
+    expect(clip).toContain('gen:msr:2:');
     expect(clip).toContain('Ma réponse');
     expect(clip).toContain('Réponse attendue');
   }

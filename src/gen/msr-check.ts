@@ -97,7 +97,7 @@ function solveQuotes(t: MSRTable, email: string, rules: string, items: MSRItem[]
   const afterDiscount = (x: Quote, q: number) => (x.price * q * (100 - pct(q))) / 100;
   const hasFee = (x: Quote, q: number) => fee !== null && afterDiscount(x, q) < fee.below;
   const total = (x: Quote, q: number) => afterDiscount(x, q) + (hasFee(x, q) ? fee!.amount : 0);
-  const meets = (x: Quote, q: number) => x.days <= deadline && x.rating >= minRating && (!minRule || x.min <= q);
+  const meets = (x: Quote, q: number, limit = deadline) => x.days <= limit && x.rating >= minRating && (!minRule || x.min <= q);
   const approvalNeeded = (x: Quote, q: number) => approval !== null && total(x, q) > approval;
   const byName = (s: string) => quotes[rowOf(t, s)]!;
 
@@ -120,6 +120,21 @@ function solveQuotes(t: MSRTable, email: string, rules: string, items: MSRItem[]
       const c = quotes.filter((x) => meets(x, qty)).length;
       return mcIndex(it, (label) => Number(label) === c, String(c));
     }
+    // v2 : écart de coût, quantité modifiée, délai assoupli.
+    if ((m = /^How much more would this order cost with (.+) than with (.+)\?$/.exec(p))) {
+      const v = total(byName(m[1]!), qty) - total(byName(m[2]!), qty);
+      return mcIndex(it, (label) => cents(label) === v, `écart ${v / 100}`);
+    }
+    if ((m = /^If the order were increased to ([\d,]+) \w+ and placed with (.+), what would be its total cost\?$/.exec(p))) {
+      const v = total(byName(m[2]!), n(m[1]!));
+      return mcIndex(it, (label) => cents(label) === v, `coût ${v / 100}`);
+    }
+    if ((m = /^If the time limit in the email were (\d+) days instead of (\d+) and nothing else changed, how many/.exec(p))) {
+      if (Number(m[2]) !== deadline) return 'délai rappelé incorrect';
+      const limit = Number(m[1]);
+      const c = quotes.filter((x) => meets(x, qty, limit)).length;
+      return mcIndex(it, (label) => Number(label) === c, String(c));
+    }
     if (/^Suppose instead that the quantity has not been fixed/.test(p)) {
       const d = need(/multiple of 10 from ([\d,]+) to ([\d,]+) \w+, inclusive/.exec(p), 'domaine');
       const dom: number[] = [];
@@ -136,6 +151,11 @@ function solveQuotes(t: MSRTable, email: string, rules: string, items: MSRItem[]
         let k: RegExpExecArray | null;
         if ((k = /^(.+) meets all of the requirements for this order\.$/.exec(s.text))) return meets(byName(k[1]!), qty);
         if ((k = /^An order of ([\d,]+) \w+ placed with (.+) would need approval from .+\.$/.exec(s.text))) return approvalNeeded(byName(k[2]!), n(k[1]!));
+        if ((k = /^This order would cost less with (.+) than with (.+)\.$/.exec(s.text))) return total(byName(k[1]!), qty) < total(byName(k[2]!), qty);
+        if ((k = /^(.+) fails exactly one of the requirements for this order\.$/.exec(s.text))) {
+          const x = byName(k[1]!);
+          return [x.days > deadline, x.rating < minRating, minRule && x.min > qty].filter(Boolean).length === 1;
+        }
         throw new Unreadable(`affirmation illisible : ${s.text}`);
       }),
     );
@@ -189,6 +209,8 @@ interface Selection {
   valueName: string;
   /** Admissible pour une valeur donnée de l'inconnue (durée du créneau, le cas échéant). */
   ok: (i: number, u: Unknown) => boolean;
+  /** Nombre de conditions non remplies. */
+  failures: (i: number) => number;
   /** Ordre de classement des lignes (toutes). */
   order: number[];
   pick: (eligible: number[], u: Unknown) => number[];
@@ -198,10 +220,15 @@ interface Selection {
   domain: (prompt: string) => Unknown[];
 }
 
+/** Conditions non remplies. */
+const tally = (...met: boolean[]) => met.filter((x) => !x).length;
+
 interface Unknown {
   budget?: number;
   shift?: number;
   capacity?: number;
+  /** Nouveau seuil de la condition donnée dans le courriel. */
+  relaxed?: number;
 }
 
 function readSelection(t: MSRTable, email: string, rules: string): Selection {
@@ -230,7 +257,8 @@ function readSelection(t: MSRTable, email: string, rules: string): Selection {
       eligiblePhrase: 'is eligible for funding',
       selectedPhrase: 'receives funding',
       valueName: 'total amount awarded',
-      ok: (i) => cell(i, cReq) <= capReq && cell(i, cShare) >= share && cell(i, cMonths) <= months,
+      ok: (i, u) => cell(i, cReq) <= capReq && cell(i, cShare) >= share && cell(i, cMonths) <= (u.relaxed ?? months),
+      failures: (i) => tally(cell(i, cReq) <= capReq, cell(i, cShare) >= share, cell(i, cMonths) <= months),
       order: [...rows].sort((a, b) => cell(b, cScore) - cell(a, cScore)),
       pick: (el, u) => {
         let left = u.budget ?? budget;
@@ -246,6 +274,67 @@ function readSelection(t: MSRTable, email: string, rules: string): Selection {
       value: (i) => cell(i, cReq),
       parseLabel: (s) => n(s.replace(/ thousand$/, '')),
       domain: (p) => numbers(need(/it will be (.+?) thousand/.exec(p), 'domaine budget')[1]!).map((b) => ({ budget: b })),
+    };
+  }
+  if (t.columns.some((c) => /^Award requested/.test(c.label))) {
+    const cReq = col(t, /^Award requested/, 'demande');
+    const cGrade = col(t, /^Grade average/, 'moyenne');
+    const cHours = col(t, /^Volunteer hours/, 'bénévolat');
+    const cScore = col(t, /^Essay score/, 'score');
+    const budget = n(need(/grant a total of \$([\d,]+) hundred/.exec(all), 'fonds')[1]!);
+    const hours = Number(need(/at least (\d+) volunteer hours/.exec(all), 'heures')[1]);
+    const capReq = n(need(/request at most \$([\d,]+) hundred/.exec(all), 'plafond')[1]!);
+    const grade10 = Math.round(Number(need(/grade average of at least (\d\.\d)/.exec(all), 'moyenne minimale')[1]) * 10);
+    need(/in order of essay score, highest first/.exec(all), 'classement');
+    const skip = /it is skipped and the next applicant is considered/.test(all);
+    return {
+      entities: 'applicants',
+      eligiblePhrase: 'qualifies for a scholarship',
+      selectedPhrase: 'receives a scholarship',
+      valueName: 'total amount granted',
+      ok: (i, u) => cell(i, cReq) <= capReq && cell(i, cGrade, 10) >= grade10 && cell(i, cHours) >= (u.relaxed ?? hours),
+      failures: (i) => tally(cell(i, cReq) <= capReq, cell(i, cGrade, 10) >= grade10, cell(i, cHours) >= hours),
+      order: [...rows].sort((a, b) => cell(b, cScore) - cell(a, cScore)),
+      pick: (el, u) => {
+        let left = u.budget ?? budget;
+        const out: number[] = [];
+        for (const i of el) {
+          if (cell(i, cReq) <= left) {
+            out.push(i);
+            left -= cell(i, cReq);
+          } else if (!skip) break;
+        }
+        return out;
+      },
+      value: (i) => cell(i, cReq),
+      parseLabel: (s) => n(s.replace(/ hundred$/, '')),
+      domain: (p) => numbers(need(/it will be (.+?) hundred/.exec(p), 'domaine budget')[1]!).map((b) => ({ budget: b })),
+    };
+  }
+  if (t.columns.some((c) => /^Daily rate/.test(c.label))) {
+    const cSeats = col(t, /^Seats/, 'places');
+    const cKm = col(t, /^Distance/, 'distance');
+    const cRate = col(t, /^Daily rate/, 'tarif');
+    const cScore = col(t, /^Visitor score/, 'score');
+    const m = need(/We need (\d+) venues for a (\d+)-day conference/.exec(all), 'besoin');
+    const count = Number(m[1]);
+    const days = Number(m[2]);
+    const seats = Number(need(/at least (\d+) seats/.exec(all), 'places')[1]);
+    const km10 = Math.round(Number(need(/at most (\d+\.\d) km from the station/.exec(all), 'distance')[1]) * 10);
+    const score = Number(need(/visitor score of at least (\d+)/.exec(all), 'score')[1]);
+    need(/lowest daily rates are rented/.exec(all), 'classement');
+    return {
+      entities: 'venues',
+      eligiblePhrase: 'meets all of the venue requirements',
+      selectedPhrase: 'is rented for the conference',
+      valueName: 'total rent for the conference',
+      ok: (i, u) => cell(i, cSeats) >= (u.relaxed ?? seats) && cell(i, cKm, 10) <= km10 && cell(i, cScore) >= score,
+      failures: (i) => tally(cell(i, cSeats) >= seats, cell(i, cKm, 10) <= km10, cell(i, cScore) >= score),
+      order: [...rows].sort((a, b) => cell(a, cRate) - cell(b, cRate)),
+      pick: (el) => el.slice(0, count),
+      value: (i, u) => cell(i, cRate) * (u.shift ?? days),
+      parseLabel: (s) => n(s),
+      domain: (p) => numbers(need(/it will be (.+?) days/.exec(p), 'domaine durée')[1]!).map((d) => ({ shift: d })),
     };
   }
   if (t.columns.some((c) => /^Hours already scheduled/.test(c.label))) {
@@ -265,7 +354,8 @@ function readSelection(t: MSRTable, email: string, rules: string): Selection {
       eligiblePhrase: 'is eligible for the shift',
       selectedPhrase: 'is assigned to the shift',
       valueName: 'total pay for the shift',
-      ok: (i, u) => cell(i, cH) + (u.shift ?? shift) <= maxH && cell(i, cC) >= cert && cell(i, cY) >= years,
+      ok: (i, u) => cell(i, cH) + (u.shift ?? shift) <= maxH && cell(i, cC) >= (u.relaxed ?? cert) && cell(i, cY) >= years,
+      failures: (i) => tally(cell(i, cH) + shift <= maxH, cell(i, cC) >= cert, cell(i, cY) >= years),
       order: [...rows].sort((a, b) => cell(a, cH) - cell(b, cH)),
       pick: (el) => el.slice(0, count),
       value: (i, u) => cell(i, cRate) * (u.shift ?? shift),
@@ -289,7 +379,8 @@ function readSelection(t: MSRTable, email: string, rules: string): Selection {
       selectedPhrase: 'is shipped this week',
       valueName: 'total number of units shipped',
       // Taux ≤ r % ⇔ défauts × 1000 ≤ (10 r) × unités : comparaison exacte en entiers.
-      ok: (i) => cell(i, cD) * 1000 <= rate10 * cell(i, cU) && cell(i, cP, 10) >= purity10 && cell(i, cA) <= age,
+      ok: (i, u) => cell(i, cD) * 1000 <= rate10 * cell(i, cU) && cell(i, cP, 10) >= purity10 && cell(i, cA) <= (u.relaxed ?? age),
+      failures: (i) => tally(cell(i, cD) * 1000 <= rate10 * cell(i, cU), cell(i, cP, 10) >= purity10, cell(i, cA) <= age),
       order: [...rows].sort((a, b) => cell(b, cA) - cell(a, cA)),
       pick: (el, u) => el.slice(0, u.capacity ?? cap),
       value: (i) => cell(i, cU),
@@ -312,6 +403,24 @@ function solveSelection(t: MSRTable, email: string, rules: string, items: MSRIte
 
   return items.map((it) => {
     const p = it.prompt;
+    // v2 : condition assouplie, remplaçant, conformes mais non retenus.
+    let k: RegExpExecArray | null;
+    if ((k = /^If \D*?(\d+)\D* were accepted and nothing else changed, how many of the/.exec(p))) {
+      const c = eligible({ relaxed: Number(k[1]) }).length;
+      return mcIndex(it, (label) => Number(label) === c, String(c));
+    }
+    if (/meet all of the requirements but are not selected\?$/.test(p)) {
+      const c = eligible({}).length - chosen({}).length;
+      return mcIndex(it, (label) => Number(label) === c, String(c));
+    }
+    if ((k = /^If (.+) withdrew and nothing else changed, which .+ would be selected in its place\?$/.exec(p))) {
+      const gone = name(k[1]!);
+      const before = chosen({});
+      const after = s.pick(eligible({}).filter((i) => i !== gone), {});
+      const fresh = after.filter((i) => !before.includes(i));
+      if (!before.includes(gone) || fresh.length !== 1 || before.some((i) => i !== gone && !after.includes(i))) return 'remplacement ambigu';
+      return mcIndex(it, (label) => name(label) === fresh[0], t.rowLabels[fresh[0]!]!);
+    }
     if (/^How many of the \d+ .+ in the table meet all of the requirements/.test(p)) {
       const c = eligible({}).length;
       return mcIndex(it, (label) => Number(label) === c, String(c));
@@ -345,6 +454,8 @@ function solveSelection(t: MSRTable, email: string, rules: string, items: MSRIte
     return vec(
       it.statements.map((st) => {
         const x = st.text.replace(/\.$/, '');
+        const f = /^(.+) fails exactly one of the requirements$/.exec(x);
+        if (f) return s.failures(name(f[1]!)) === 1;
         const e = eligRe.exec(x);
         if (e) return s.ok(name(e[1]!), {});
         const c = selRe.exec(x);

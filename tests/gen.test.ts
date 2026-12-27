@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { closestFloor, MAX_OPTION_ERROR, solveGI, uniqueAnswer, validateGI } from '../src/gen/gi';
 import { generateGI, GI4_FAMILIES, gi4Disagreements } from '../src/gen/gi4';
 import { composeGenerated, generatedSplit, genLabel, gradeGenerated, isComplete, isGenRef, parseGenRef, partsOf, partsRight, regenerate } from '../src/gen/index';
-import { checkItem, generateMSRSet, msrQuestion, type MSRSet } from '../src/gen/msr';
+import { checkItem, generateMSRSet, MSR_PLANS_V2, msrQuestion, type MSRSet } from '../src/gen/msr';
 import { checkMSRSet } from '../src/gen/msr-check';
 import { refLabel } from '../src/domain/books';
 import { targetFor } from '../src/domain/session';
@@ -501,11 +501,53 @@ describe('Multi-Source Reasoning — 10 000 ensembles par niveau', () => {
       if (L === 5) expect(corrections).toBe(MSR_PER_LEVEL); // correction par courriel toujours au niveau 5
       if (L === 4) expect(corrections / MSR_PER_LEVEL).toBeGreaterThan(0.75);
       if (L <= 3) expect(corrections).toBe(0);
-      const expected = L <= 1 ? ['count', 'cost', 'comply', 'eligible', 'selected'] : L <= 3 ? ['best', 'cost', 'comply', 'count', 'eligible', 'selected', 'total'] : ['determined', 'best', 'cost', 'approval', 'comply', 'eligible', 'selected', 'total', 'count'];
-      for (const k of expected) expect(kinds.get(k) ?? 0, `famille ${k}`).toBeGreaterThan(0);
+      // Toutes les familles prévues à ce niveau sortent vraiment, dont au moins 5 par scénario.
+      for (const plan of [MSR_PLANS_V2.offers[L]!, MSR_PLANS_V2.screen[L]!]) {
+        expect(plan.must.length + plan.pool.length).toBeGreaterThanOrEqual(5);
+        for (const k of [...plan.must, ...plan.pool]) expect(kinds.get(k) ?? 0, `famille ${k}`).toBeGreaterThan(0);
+      }
       expect(ms).toBeLessThan(5);
     }, 120_000);
   }
+});
+
+describe('Multi-Source Reasoning — version 2', () => {
+  it('version 1 : contenu figé (empreinte calculée avec le code d’avant la v2) et rejouable', () => {
+    const h = createHash('sha256');
+    for (const L of [1, 2, 3, 4, 5])
+      for (let i = 0; i < 200; i++) {
+        const s = generateMSRSet(L, (i * 7919 + L * 104729) >>> 0, 40, {}, 1)!.set;
+        for (let k = 0; k < 3; k++) {
+          const q = msrQuestion(s, k);
+          h.update(JSON.stringify(q));
+          if (i % 20 === 0) expect(regenerate(q.id)).toEqual(q);
+        }
+      }
+    expect(h.digest('hex')).toBe('05fa06081ec0a9ae5d475d423041bd4fc6b4f75ea06a577176ffc9eff663101e');
+  });
+
+  it('moins de lignes à lire : 5 à 8, même au niveau 5 ; 12 scénarios', () => {
+    const contexts = new Set<string>();
+    for (const L of [1, 2, 3, 4, 5])
+      for (let i = 0; i < 400; i++) {
+        const s = generateMSRSet(L, seedOf(L, i))!.set;
+        contexts.add(s.context);
+        const n = s.tabs[0]!.table!.rows.length;
+        expect(n).toBeGreaterThanOrEqual(5);
+        expect(n).toBeLessThanOrEqual(8);
+      }
+    expect(contexts.size).toBe(12);
+  });
+
+  it('deux ensembles qui se suivent changent de scénario', () => {
+    let same = 0;
+    for (let i = 0; i < 100; i++) {
+      const refs = composeGenerated(['MSR'], 6, () => 3);
+      const [a, b] = [refs[0]!, refs[3]!].map((r) => (regenerate(r) as { context: string }).context);
+      if (a === b) same++;
+    }
+    expect(same).toBeLessThanOrEqual(1);
+  });
 });
 
 describe('Multi-Source Reasoning — résolveur indépendant (relit le texte affiché)', () => {

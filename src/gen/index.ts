@@ -1,7 +1,7 @@
 // Point d'entrée des générateurs : générer, régénérer depuis l'identifiant, corriger, nommer.
 
 import { generateGI, GI_SUPPORTED_VERSIONS, GI_VERSION } from './gi4.ts';
-import { generateMSRSet, msrQuestion, MSR_SET_SIZE, MSR_VERSION, type MSRSet } from './msr.ts';
+import { generateMSRSet, msrQuestion, MSR_SET_SIZE, MSR_SUPPORTED_VERSIONS, MSR_VERSION, type MSRSet } from './msr.ts';
 import { freshSeed } from './rng.ts';
 import { generateTA, TA_SUPPORTED_VERSIONS, TA_VERSION } from './ta2.ts';
 import type { GenModel, GenResponse, GenType, GeneratedQuestion } from './types.ts';
@@ -55,9 +55,9 @@ function newSet(level: number, seed: number): MSRSet {
 
 /** Les 3 identifiants d'un nouvel ensemble MSR (questions jouées à la suite). */
 export function generateMSRRefs(level: number, seed: number = freshSeed()): string[] {
-  const set = newSet(level, seed);
-  return Array.from({ length: MSR_SET_SIZE }, (_, k) => msrQuestion(set, k).id);
+  return refsOf(newSet(level, seed));
 }
+const refsOf = (set: MSRSet) => Array.from({ length: MSR_SET_SIZE }, (_, k) => msrQuestion(set, k).id);
 
 // Les 3 questions d'un ensemble partagent ses onglets : on garde le dernier ensemble régénéré.
 let lastSet: { key: string; set: MSRSet } | null = null;
@@ -70,13 +70,13 @@ export function regenerate(ref: string): GeneratedQuestion {
   const g = parseGenRef(ref);
   if (!g) throw new Error(`Identifiant de question générée invalide : ${ref}`);
   const current = VERSION[g.model];
-  // Les anciennes versions de TA et de GI restent rejouables à l'identique.
-  const supported = g.model === 'gi' ? GI_SUPPORTED_VERSIONS : g.model === 'ta' ? TA_SUPPORTED_VERSIONS : [current];
+  // Les anciennes versions de chaque modèle restent rejouables à l'identique.
+  const supported = { ta: TA_SUPPORTED_VERSIONS, gi: GI_SUPPORTED_VERSIONS, msr: MSR_SUPPORTED_VERSIONS }[g.model];
   if (!supported.includes(g.version)) throw new Error(`Question générée par une version antérieure du modèle (${g.version} ≠ ${current}).`);
   if (g.type === 'MSR') {
-    const key = `${g.level}:${g.seed}`;
+    const key = `${g.version}:${g.level}:${g.seed}`;
     if (lastSet?.key !== key) {
-      const out = generateMSRSet(g.level, g.seed, 1);
+      const out = generateMSRSet(g.level, g.seed, 1, {}, g.version);
       if (!out) throw new Error(`Question non rejouable : ${ref}`);
       lastSet = { key, set: out.set };
     }
@@ -126,7 +126,13 @@ export function composeGenerated(types: GenType[], count: number, levelOf: (t: G
     recent.set(type, [...(recent.get(type) ?? []), best!.tags]);
     return best!.id;
   });
-  const groups = Array.from({ length: sets }, () => generateMSRRefs(levelOf('MSR'), seed()));
+  let lastContext = '';
+  const groups = Array.from({ length: sets }, () => {
+    let set = newSet(levelOf('MSR'), seed());
+    for (let k = 0; k < 4 && set.context === lastContext; k++) set = newSet(levelOf('MSR'), seed());
+    lastContext = set.context;
+    return refsOf(set);
+  });
   // Ensembles répartis régulièrement entre les questions seules.
   const out: string[] = [];
   let g = 0;
