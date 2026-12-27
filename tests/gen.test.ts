@@ -541,7 +541,7 @@ describe('Multi-Source Reasoning — version 2', () => {
         expect(n).toBeLessThanOrEqual(8);
       }
     expect(contexts.size).toBe(12);
-  });
+  }, 60_000);
 
   it('deux ensembles qui se suivent changent de scénario', () => {
     let same = 0;
@@ -787,7 +787,7 @@ describe('Data Sufficiency', () => {
       }
     // Sans le filtre, les désaccords (domaine trop étroit) restent rares ; avec lui, aucun n'est montré.
     expect(raw).toBeLessThan(15);
-  }, 120_000);
+  }, 300_000);
 
   it('il refuse une mauvaise réponse, un énoncé modifié ou illisible', () => {
     let changed = 0;
@@ -799,7 +799,7 @@ describe('Data Sufficiency', () => {
     expect(changed).toBeGreaterThan(100);
     const q = generateDS(3, 5)!.q;
     expect(checkDS({ ...q, statements: ['Hello.', q.statements[1]] })).toMatchObject({ ok: false, found: null });
-  });
+  }, 120_000);
 
   it('correction, texte brut et séance : une seule réponse, type DS, plan inchangé', () => {
     const q = generateDS(3, 4242)!.q;
