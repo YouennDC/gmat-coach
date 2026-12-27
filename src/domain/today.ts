@@ -6,7 +6,7 @@ import { BOOKS, refLabel, TYPES, type QType } from './books.ts';
 import { planRenfort, renfortMinutes, type NotionInfo, type Renfort, type RecoSettings, type Weakness } from './weakness.ts';
 import { canonical, type CatalogQ } from './schedule.ts';
 import { compareLocal, daysBetween, formatFr, isoWeekday, type LocalDate } from './dates.ts';
-import { weeksFor, SCENARIO_LABEL, type Timed } from './plan.ts';
+import { F13_FROM, F13_TEST_DATE, weeksFor, SCENARIO_LABEL, type Scenario, type Timed } from './plan.ts';
 import { REVIEW_RESERVE_MIN, planCapacity, parseRef, proposeCuts, type CutProposal, type PlanContext, type PlanResult, type PlannedSession } from './schedule.ts';
 import { entryLabel, fitReviews, type DueReview } from './log.ts';
 
@@ -141,6 +141,10 @@ function sessionDetail(s: PlannedSession): string {
   return parts.join(' · ');
 }
 
+/** Le plan du 13 févr. est proposé tant qu'il n'est pas choisi, jusqu'au jour du test. L'appli ne bascule jamais seule. */
+export const offerF13 = (scenario: Scenario, today: LocalDate): boolean =>
+  scenario !== 'F13' && compareLocal(today, F13_FROM) >= 0 && compareLocal(today, F13_TEST_DATE) < 0;
+
 export function buildToday(plan: PlanResult, ctx: PlanContext, due: DueReview[] = []): TodayView {
   const { today, settings, state } = ctx;
   const wd = isoWeekday(today) as 1 | 2 | 3 | 4 | 5 | 6 | 7;
@@ -259,7 +263,9 @@ export function buildToday(plan: PlanResult, ctx: PlanContext, due: DueReview[] 
     if (s.fixedDate && s.kind === 'review') continue; // déjà listé avec les jalons
     const why = [
       `Plan ${s.week}${week && week.id !== s.week ? ' (reportée)' : ''} : ${s.label}${s.of > 1 ? `, séance ${s.index}/${s.of}` : ''}.`,
-      `${DAY_LABEL[dayKind]} : ${hm(capacity)} prévues pour le plan aujourd’hui ; cette séance ≈ ${hm(s.minutes)} (20 min de notion + résolution + revue au moins aussi longue).`,
+      s.gen && day.reviewsOnly
+        ? `${DAY_LABEL[dayKind]} : ≈ ${hm(s.minutes)} en plus de tes révisions, pour arriver à 30 questions Data Insights par semaine sans réduire le reste.`
+        : `${DAY_LABEL[dayKind]} : ${hm(capacity)} prévues pour le plan aujourd’hui ; cette séance ≈ ${hm(s.minutes)} (20 min de notion + résolution + revue au moins aussi longue).`,
       `Phase : ${TIMED[s.timed]}.`,
     ];
     if (s.carried) why.push('Séance décalée depuis sa semaine d’origine (capacité dépassée ou rattrapage).');

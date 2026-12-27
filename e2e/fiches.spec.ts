@@ -17,7 +17,7 @@ async function openFiches(page: Page) {
 test('Erreurs › Fiches : 23 fiches, recherche sans accents, filtre par thème, « S’entraîner » sur le bon sous-type', async ({ page }) => {
   await page.clock.setFixedTime(at('2026-12-08T18:00:00+01:00'));
   await openFiches(page);
-  await expect(page.getByTestId('fiche-count')).toHaveText('23 fiches');
+  await expect(page.getByTestId('fiche-count')).toHaveText('65 fiches');
   await page.getByTestId('fiche-search').fill('legendre');
   await expect(page.getByTestId('fiche-item')).toHaveCount(1);
   await expect(page.getByTestId('fiche-item')).toHaveAttribute('data-fiche', 'F13');

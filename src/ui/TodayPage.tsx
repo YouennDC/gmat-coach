@@ -23,6 +23,8 @@ import { InstallCard } from './InstallCard';
 import { daysBetween, localDateOf } from '../domain/dates';
 import { TEST_A_DATE } from '../domain/mocks';
 import { switchScenario } from '../domain/schedule';
+import { offerF13 } from '../domain/today';
+import { F13Offer } from './F13Offer';
 import { canonical } from '../domain/schedule';
 
 interface Learn {
@@ -95,6 +97,7 @@ export function TodayPage() {
   const noPlan = data.planMode.mode === 'free';
   const pendingDecisions = noPlan ? [] : data.pendingDecisions;
   const retest = !noPlan && ctx.state.scenario === 'A' && ctx.today > TEST_A_DATE;
+  const f13 = !noPlan && offerF13(ctx.state.scenario, ctx.today);
   // Rappel d'export : s'il y a des données et que le dernier export date de plus de N jours (ou jamais).
   const last = ctx.settings.lastExportAt ? localDateOf(new Date(ctx.settings.lastExportAt), ctx.settings.timeZone) : null;
   const exportLate = ctx.done.size > 0 && (!last || daysBetween(last, ctx.today) > ctx.settings.exportReminderDays);
@@ -181,6 +184,7 @@ export function TodayPage() {
             <WeeklyReviewCard entries={learn.entries} drills={learn.drills} excluded={learn.excluded} today={ctx.today} sunday />
           </Guard>
         )}
+        {f13 && <F13Offer onAccept={() => update(switchScenario(ctx.state, 'F13', ctx.today, now))} />}
         {pendingDecisions.map((dec) => (
           <section key={dec.id} class="card resume" data-testid="today-decision">
             <h2>Décision en attente : mock {dec.n} ({dec.total})</h2>
@@ -276,7 +280,8 @@ export function TodayPage() {
       </div>
 
       <div>
-        {view?.proposal && !noPlan ? (
+        {/* Changer de plan reconstruit le calendrier : pas de coupe à décider avant. */}
+        {view?.proposal && !noPlan && !f13 ? (
           <Guard name="Proposition de coupe" onRetry={retryAll}>
             <CutCard
               proposal={view.proposal}

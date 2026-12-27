@@ -87,6 +87,8 @@ export interface DecisionContext {
   /** Le mock 2 est tombé sur une frontière : le prochain mock 3 arbitre. */
   arbiterPending: boolean;
   schoolPriority: boolean | null;
+  /** Date du test déjà fixée (plan du 13 févr.) : un mock mesure les progrès, il ne décide plus de la date. */
+  fixedDate?: boolean;
 }
 
 /** Ce que l'appli propose après ce mock (jamais appliqué sans validation). */
@@ -94,6 +96,9 @@ export function propose(m: Pick<Mock, 'n' | 'total'>, ctx: DecisionContext, sett
   const t1 = settings.thresholds.mock1;
   const t2 = settings.thresholds.mock2;
   const s = m.total;
+  if (ctx.fixedDate) {
+    return { kind: 'record-only', title: 'Examen blanc enregistré', detail: 'Test fixé au 13 févr. : ce score mesure tes progrès, il ne change pas la date.', asksPriority: false };
+  }
   if (m.n === 1) {
     if (nearMock1(settings).includes(s)) {
       return {
@@ -307,6 +312,7 @@ const SC_LABEL: Record<Scenario, string> = {
   A: 'A — test le 9 janv.',
   B: 'B — test le 6 févr.',
   'A-retest': 'A puis retest le 6 févr.',
+  F13: 'test le 13 févr.',
 };
 
 /**
@@ -324,7 +330,9 @@ export function planCancellation(
   if (!target) return null;
   const cancel = validated.slice(validated.indexOf(target));
   const keep = validated.filter((d) => !cancel.includes(d));
-  const after = replayDecisions(keep, initialShare);
+  const replayed = replayDecisions(keep, initialShare);
+  // Plan du 13 févr. : choisi directement, il ne dépend d'aucun mock.
+  const after: DecisionState = current.scenario === 'F13' ? { ...replayed, scenario: 'F13' } : replayed;
   const changes: string[] = [];
   if (after.scenario !== current.scenario) {
     changes.push(`Scénario : ${SC_LABEL[current.scenario]} → ${SC_LABEL[after.scenario]} ; S7 à S11 reconstruits à partir d’aujourd’hui, sans les questions faites.`);

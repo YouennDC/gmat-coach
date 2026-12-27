@@ -79,7 +79,12 @@ function FicheBody({ f }: { f: Fiche }) {
           <strong>Piège</strong> : <Inline text={f.piege} />
         </p>
       )}
-      {href ? (
+      {f.source && (
+        <p class="small muted" data-testid="fiche-source">
+          Relire le cours : {f.source}
+        </p>
+      )}
+      {f.source ? null : href ? (
         <a class="btn" href={href} data-testid="fiche-train">
           S’entraîner · {DRILL_LABEL[f.drill!.module]}
         </a>
@@ -114,6 +119,7 @@ export function FicheCardView(props: { fc: FicheCard; header?: string; onAnswer:
               <strong>Piège</strong> : <Inline text={f.piege} />
             </p>
           )}
+          {f.source && <p class="small muted">Relire le cours : {f.source}</p>}
           <div class="answer-actions">
             <button class="btn grow" onClick={() => void props.onAnswer(false)}>
               À revoir
@@ -179,7 +185,7 @@ export function FichesTab(props: { cards: Card[]; today: LocalDate; settings: Se
     <div data-testid="fiches-tab">
       <section class="card">
         <p class="small">
-          Cartes « Fiches » : recto « Quand », verso la méthode et le piège. Séparées de « Mes règles ». {deck.unseen > 0 ? `${deck.unseen} fiche${deck.unseen > 1 ? 's' : ''} pas encore vue${deck.unseen > 1 ? 's' : ''} (5 nouvelles par jour au plus).` : ''}
+          Fiches méthode (F) et cartes de cours (C) : recto « Quand », verso la méthode et le piège. Séparées de « Mes règles ». {deck.unseen > 0 ? `${deck.unseen} fiche${deck.unseen > 1 ? 's' : ''} pas encore vue${deck.unseen > 1 ? 's' : ''} (5 nouvelles par jour au plus).` : ''}
         </p>
         {deck.due.length ? (
           <button

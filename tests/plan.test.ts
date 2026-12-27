@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { addDays, compareLocal, isoWeekday } from '../src/domain/dates';
-import { ITEMS, PLAN_START, WEEKS, weeksFor, type Scenario } from '../src/domain/plan';
+import { ITEMS, PLAN_START, WEEKS, itemsFor, weeksFor, type Scenario } from '../src/domain/plan';
 import {
   acceptCuts,
   buildPlan,
@@ -20,7 +20,7 @@ import {
   type PlanState,
 } from '../src/domain/schedule';
 import { defaultSettings } from '../src/domain/settings';
-import { buildToday } from '../src/domain/today';
+import { buildToday, offerF13 } from '../src/domain/today';
 import { fakeCatalog } from './fixtures/fakeAtelier';
 import { composeSession } from '../src/domain/session';
 
@@ -640,5 +640,62 @@ describe('plan reconstruit : les cours déjà faits ne reprennent pas de temps',
   it('un cours pas encore fait reste planifié', () => {
     const s = at({}).sessions.find((x) => x.id === 'S1-COURS-OG2')!;
     expect(compareLocal(s.date!, '2026-12-28')).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe('plan du 13 févr. (décision du 27/12)', () => {
+  const weeks = weeksFor('F13');
+  const items = itemsFor('F13');
+  const state = switchScenario(defaultPlanState(NOW), 'F13', '2026-12-28', NOW);
+  const plan = buildPlan(ctx('2026-12-28', {}, state));
+
+  it('semaines contiguës S1 à S12, test le samedi 13 févr.', () => {
+    expect(weeks.map((w) => w.id)).toEqual(Array.from({ length: 12 }, (_, i) => `S${i + 1}`));
+    for (let i = 1; i < weeks.length; i++) expect(addDays(weeks[i - 1]!.end, 1)).toBe(weeks[i]!.start);
+    expect(items.filter((i) => i.kind === 'test').map((i) => i.date)).toEqual(['2027-02-13']);
+    expect(isoWeekday('2027-02-13')).toBe(6);
+  });
+
+  it('mocks 1 à 5, sans rappel ni mock de l’ancien plan', () => {
+    expect(items.filter((i) => i.kind === 'mock').map((i) => i.date)).toEqual(['2026-12-12', '2027-01-09', '2027-01-23', '2027-01-30', '2027-02-06']);
+    expect(items.filter((i) => /6-FEVR|9-JANV|DECISION|-[AB]-/.test(i.id))).toEqual([]);
+    expect(new Set(items.map((i) => i.id)).size).toBe(items.length);
+  });
+
+  it('30 questions Data Insights générées par semaine du 28 déc. au 7 févr., 20 la semaine du test', () => {
+    const count = (id: string) => items.filter((i) => i.week === id && i.gen).reduce((s, i) => s + i.gen!.count, 0);
+    for (const id of ['S6', 'S7', 'S8', 'S9', 'S10', 'S11']) expect(count(id), id).toBe(30);
+    expect(count('S12')).toBe(20);
+    for (const i of items.filter((x) => x.gen && x.date)) {
+      const w = weeks.find((x) => x.id === i.week)!;
+      expect(compareLocal(i.date!, w.start) >= 0 && compareLocal(i.date!, w.end) <= 0, i.id).toBe(true);
+    }
+  });
+
+  it('les séances du lundi et du mercredi ne prennent rien au reste du plan', () => {
+    const extra = plan.sessions.filter((s) => /-GEN-DI-(LUN|MER)$/.test(s.id));
+    expect(extra).toHaveLength(14);
+    for (const s of extra) expect(planCapacity(s.date!, settings), s.id).toBe(0);
+  });
+
+  it('mêmes questions des livres que l’ancien plan B', () => {
+    const refs = (sc: Scenario) =>
+      buildPlan(ctx('2026-11-28', {}, { scenario: sc })).weeks.flatMap((w) => w.items.flatMap((i) => (i.item.kind === 'range' ? i.refs ?? [] : []))).sort();
+    expect(refs('F13')).toEqual(refs('B'));
+  });
+
+  it('proposé à partir du 27 déc. seulement, jamais imposé ; l’ancien plan ne change pas', () => {
+    expect(offerF13('undecided', '2026-12-26')).toBe(false);
+    expect(offerF13('undecided', '2026-12-27')).toBe(true);
+    expect(offerF13('F13', '2026-12-28')).toBe(false);
+    expect(offerF13('B', '2027-02-13')).toBe(false);
+    expect(itemsFor('B').filter((i) => i.kind === 'test').map((i) => i.date)).toEqual(['2027-02-06']);
+    expect(itemsFor('B').some((i) => /-(LUN|MER)$/.test(i.id))).toBe(false);
+  });
+
+  it('lundi sur site : la séance générée est proposée', () => {
+    const c = ctx('2026-12-28', {}, state);
+    const v = buildToday(buildPlan(c), c);
+    expect(v.items.find((i) => i.key === 'S6-GEN-DI-LUN')?.why.join(' ')).toContain('30 questions Data Insights par semaine');
   });
 });

@@ -7,7 +7,7 @@ import type { Card } from './learning.ts';
 import type { DrillModule, DrillSpec } from '../gen/drill.ts';
 
 export interface Fiche {
-  /** « F01 » … « F23 » */
+  /** « F01 » … « F23 » (méthode), « C01 » … « C42 » (cours) */
   id: string;
   title: string;
   quand: string;
@@ -15,12 +15,14 @@ export interface Fiche {
   methode: string[];
   exemple: string[];
   piege: string;
+  /** Cartes de cours : où relire le cours complet (livre et section). */
+  source?: string;
   theme: Theme;
   /** Entraîneur : module et sous-types qui exercent la méthode (absent : pas d'exercice chiffré). */
   drill?: { module: DrillModule; ops: Array<DrillSpec['op']> };
 }
 
-export const THEMES = ['Puissances', 'Nombres', 'Restes', 'Derniers chiffres', 'Factorielles', 'Fractions', 'Suites et inégalités', 'Combinatoire', 'Mélanges', 'Tableaux DI', 'Vocabulaire'] as const;
+export const THEMES = ['Puissances', 'Nombres', 'Restes', 'Derniers chiffres', 'Factorielles', 'Fractions', 'Suites et inégalités', 'Combinatoire', 'Mélanges', 'Tableaux DI', 'Vocabulaire', 'Cours Quant', 'Cours Data Insights', 'Cours Verbal', 'Stratégie'] as const;
 export type Theme = (typeof THEMES)[number];
 
 /** Thème et lien vers l'entraîneur de chaque fiche (les sous-types de 5b s'ajouteront ici). */
@@ -50,7 +52,14 @@ export const FICHE_META: Record<string, { theme: Theme; drill?: Fiche['drill'] }
   F23: { theme: 'Vocabulaire' },
 };
 
-const FIELD = /^\*\*(Quand|Méthode|Exemples?|Piège)\*\*\s*(\([^)]*\))?\s*:?\s*(.*)$/;
+/** Thème des cartes de cours (content/cartes-cours.md), par plage de numéros. */
+const courseTheme = (id: string): Theme | null => {
+  if (!id.startsWith('C')) return null;
+  const n = Number(id.slice(1));
+  return n <= 19 ? 'Cours Quant' : n <= 28 ? 'Cours Data Insights' : n <= 41 ? 'Cours Verbal' : 'Stratégie';
+};
+
+const FIELD = /^\*\*(Quand|Méthode|Exemples?|Piège|Source)\*\*\s*(\([^)]*\))?\s*:?\s*(.*)$/;
 
 /**
  * Lit le Markdown : une fiche par titre « ## Fnn · Titre », champs **Quand** / **Méthode** / **Exemple(s)** /
@@ -63,7 +72,8 @@ export function parseFiches(md: string): Fiche[] {
   const flush = () => {
     if (!cur) return;
     const f = cur.fields;
-    const meta = FICHE_META[cur.id];
+    const course = courseTheme(cur.id);
+    const meta = FICHE_META[cur.id] ?? (course && { theme: course });
     if (!meta) throw new Error(`Fiche ${cur.id} sans thème (FICHE_META)`);
     out.push({
       id: cur.id,
@@ -72,6 +82,7 @@ export function parseFiches(md: string): Fiche[] {
       methode: f['Méthode'] ?? [],
       exemple: f.Exemple ?? [],
       piege: (f['Piège'] ?? []).join(' '),
+      ...(f.Source ? { source: f.Source.join(' ') } : {}),
       theme: meta.theme,
       ...(meta.drill ? { drill: meta.drill } : {}),
     });
@@ -79,7 +90,7 @@ export function parseFiches(md: string): Fiche[] {
   };
   for (const raw of md.split('\n')) {
     const line = raw.trimEnd();
-    const h = /^## (F\d{2}) · (.+)$/.exec(line);
+    const h = /^## ([FC]\d{2}) · (.+)$/.exec(line);
     if (h) {
       flush();
       cur = { id: h[1]!, title: h[2]!.trim(), fields: {}, field: '' };

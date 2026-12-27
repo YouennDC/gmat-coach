@@ -6,13 +6,15 @@ import { DRILL_MODULES } from '../src/gen/drill';
 import { generateDrillForOps } from '../src/gen/variants';
 
 const MD = readFileSync('content/fiches-methode-quant.md', 'utf8');
-const FICHES = parseFiches(MD);
+const FICHES = [...parseFiches(MD), ...parseFiches(readFileSync('content/cartes-cours.md', 'utf8'))];
 const byId = (id: string) => FICHES.find((f) => f.id === id)!;
 const textOf = (f: Fiche) => [f.title, f.quand, ...f.methode, ...f.exemple, f.piege].join('\n');
 
 describe('lecture du fichier des fiches', () => {
-  it('23 fiches F01 à F23, chacune avec Quand, Méthode et un thème', () => {
-    expect(FICHES.map((f) => f.id)).toEqual(Array.from({ length: 23 }, (_, i) => `F${String(i + 1).padStart(2, '0')}`));
+  it('23 fiches F01 à F23 et 42 cartes de cours C01 à C42, chacune avec Quand, Méthode et un thème', () => {
+    const ids = (p: string, length: number) => Array.from({ length }, (_, i) => `${p}${String(i + 1).padStart(2, '0')}`);
+    expect(FICHES.map((f) => f.id)).toEqual([...ids('F', 23), ...ids('C', 42)]);
+    for (const f of FICHES) expect(!!f.source, `${f.id} : Source`).toBe(f.id.startsWith('C'));
     for (const f of FICHES) {
       expect(f.quand, `${f.id} : Quand`).not.toBe('');
       expect(f.methode.length, `${f.id} : Méthode`).toBeGreaterThan(0);
@@ -36,7 +38,7 @@ describe('lecture du fichier des fiches', () => {
   });
 
   it('chaque fiche a sa ligne dans FICHE_META ; chaque lien vers l’entraîneur trouve une question du sous-type', () => {
-    expect(Object.keys(FICHE_META).sort()).toEqual(FICHES.map((f) => f.id));
+    expect(Object.keys(FICHE_META).sort()).toEqual(FICHES.filter((f) => f.id.startsWith('F')).map((f) => f.id));
     for (const f of FICHES.filter((x) => x.drill)) {
       const { module, ops } = f.drill!;
       expect(DRILL_MODULES).toContain(module);
@@ -67,7 +69,7 @@ describe('paquet « Fiches » (répétition espacée)', () => {
   it('5 nouvelles fiches par jour, dans l’ordre ; vues aujourd’hui → comptent dans la limite', () => {
     const d0 = ficheCards(FICHES, [], T);
     expect(d0.due.map((x) => x.fiche.id)).toEqual(['F01', 'F02', 'F03', 'F04', 'F05']);
-    expect(d0.unseen).toBe(18);
+    expect(d0.unseen).toBe(60);
     // Deux révisées aujourd'hui : il reste 3 nouvelles.
     const seen = ['F01', 'F02'].map((id) => reviewCard(newFicheCard(id, T), true, T, I, new Date('2026-12-08T10:00:00Z')));
     const d1 = ficheCards(FICHES, seen, T);
@@ -96,6 +98,11 @@ const powMod = (b: number, e: number, m: number) => {
   let x = BigInt(b) % BigInt(m);
   for (let k = e; k > 0; k >>= 1, x = (x * x) % BigInt(m)) if (k & 1) r = (r * x) % BigInt(m);
   return Number(r);
+};
+const ints = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+const sd = (v: number[]) => {
+  const m = v.reduce((s, x) => s + x, 0) / v.length;
+  return Math.sqrt(v.reduce((s, x) => s + (x - m) ** 2, 0) / v.length);
 };
 const legendre = (n: number, p: number) => {
   let c = 0;
@@ -148,6 +155,30 @@ const CHECKS: Array<{ fiche: string; quote: string; written: unknown; computed: 
   { fiche: 'F20', quote: '20 : 10 = **2 : 1**', written: [2, 30], computed: () => [(50 - 30) / (30 - 20), (2 * 20 + 1 * 50) / 3] },
   { fiche: 'F21', quote: '6 × 1 = **6**', written: 6, computed: () => [1, 2, 3].reduce((s, r) => s + [-1, 2].reduce((t, c) => t + r * c, 0), 0) },
   { fiche: 'F22', quote: 'AB = 3, BE = 4, AE = 7 → oui', written: true, computed: () => 3 + 4 === 7 },
+  // Cartes de cours (C) : exemples chiffrés.
+  { fiche: 'C01', quote: 'x = 8 ou x = −2', written: [-2, 8], computed: () => ints(-50, 50).filter((x) => Math.abs(x - 3) === 5) },
+  { fiche: 'C02', quote: 'n = 7', written: [7], computed: () => ints(-50, 50).filter((n) => 2 * n - 4 === 10) },
+  { fiche: 'C03', quote: 'x = 7, y = 3', written: [7], computed: () => ints(-50, 50).filter((x) => x - (10 - x) === 4) },
+  { fiche: 'C04', quote: 'x = 2 ou x = 3', written: [2, 3], computed: () => ints(-50, 50).filter((x) => x * x - 5 * x + 6 === 0) },
+  { fiche: 'C05', quote: '−2x < 6 → x > −3', written: true, computed: () => ints(-50, 50).every((x) => -2 * x < 6 === x > -3) },
+  { fiche: 'C06', quote: 'f(−2) = 4 + 6 = 10', written: 10, computed: () => (-2) ** 2 - 3 * -2 },
+  { fiche: 'C07', quote: 'y = 3x − 1', written: [2, 11], computed: () => [3 * 1 - 1, 3 * 4 - 1] },
+  { fiche: 'C08', quote: '15 et 25', written: [15, 25], computed: () => [(40 / 8) * 3, (40 / 8) * 5] },
+  { fiche: 'C09', quote: '1,2 × 0,8 = 0,96', written: 96, computed: () => (12 * 8) },
+  { fiche: 'C10', quote: 'simple → 1 200 ; composé annuel → 1 210', written: [1200, 1210], computed: () => [1000 + 2 * 100, (1000 * 11 * 11) / 100] },
+  { fiche: 'C11', quote: '120 ÷ 3 = 40 km/h', written: 40, computed: () => 120 / (60 / 30 + 60 / 60) },
+  { fiche: 'C12', quote: '18 ÷ 9 = 2 h', written: 2, computed: () => (6 * 3) / (6 + 3) },
+  { fiche: 'C13', quote: 'médiane 4,5 ; moyenne 5 ; étendue 7', written: [4.5, 5, 7], computed: () => [(4 + 5) / 2, (2 + 9 + 4 + 5) / 4, 9 - 2] },
+  { fiche: 'C14', quote: '1, 5, 9 et 11, 15, 19 : même écart type', written: true, computed: () => sd([1, 5, 9]) === sd([11, 15, 19]) },
+  { fiche: 'C15', quote: '30 + 25 + 5 − 50 = 10', written: 10, computed: () => 30 + 25 + 5 - 50 },
+  { fiche: 'C16', quote: '5 × 4 = 20 ; équipe de 2 → 10', written: [20, 10], computed: () => [5 * 4, C(5, 2)] },
+  { fiche: 'C17', quote: '1 − 1/8 = 7/8', written: 7, computed: () => ints(0, 7).filter((x) => x !== 0).length },
+  { fiche: 'C18', quote: 'exact : 20 247', written: 20247, computed: () => 397 * 51 },
+  { fiche: 'C19', quote: '20 × 21 ÷ 2 = 210', written: 210, computed: () => ints(1, 20).reduce((s, x) => s + x, 0) },
+  { fiche: 'C24', quote: '0,5 × 0,4 = 0,2', written: 0.2, computed: () => 0.5 * 0.4 },
+  { fiche: 'C25', quote: 'médiane 3, moyenne 10', written: [3, 10], computed: () => [[1, 2, 3, 4, 40][2], (1 + 2 + 3 + 4 + 40) / 5] },
+  { fiche: 'C28', quote: 'y = 4, x = 8', written: [4], computed: () => ints(-50, 50).filter((y) => 2 * y + y === 12) },
+  { fiche: 'C42', quote: 'il doit rester 30 min', written: 30, computed: () => 45 - (45 / 21) * 7 },
 ];
 
 // Errata (fin du fichier, non affichés) : chiffres recalculés aussi.
@@ -174,7 +205,7 @@ describe('d. exemples des fiches refaits par le code (écart → à signaler, ja
 
   it('chaque fiche avec un exemple chiffré est contrôlée', () => {
     const checked = new Set(CHECKS.map((c) => c.fiche));
-    expect(FICHES.filter((f) => f.id !== 'F23' && !checked.has(f.id)).map((f) => f.id)).toEqual([]);
+    expect(FICHES.filter((f) => f.id !== 'F23' && !f.id.startsWith('C') && !checked.has(f.id)).map((f) => f.id)).toEqual([]);
   });
 
   it('errata chiffrés justes', () => {

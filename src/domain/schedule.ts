@@ -660,13 +660,14 @@ export function buildPlan(ctx: PlanContext): PlanResult {
       note: 'Le mock 2 est tombé sur une frontière : ce mock décide, avec les seuils du mock 2.',
     });
   }
-  // S7-B : la section la plus faible d'abord.
+  // S7-B (S8 dans le plan du 13 févr.) : la section la plus faible d'abord.
   if (ctx.weakestSection) {
+    const isReviews = (i: PlanItem) => (i.week === 'S7-B' || i.week === 'S8') && i.kind === 'range';
     const weak = SECTION_TYPES[ctx.weakestSection];
-    const s7 = items.filter((i) => i.week === 'S7-B' && i.kind === 'range');
+    const s7 = items.filter(isReviews);
     const sorted = [...s7].sort((a, b) => Number(!weak.includes(a.type!)) - Number(!weak.includes(b.type!)));
     let k = 0;
-    items = items.map((i) => (i.week === 'S7-B' && i.kind === 'range' ? sorted[k++]! : i));
+    items = items.map((i) => (isReviews(i) ? sorted[k++]! : i));
   }
   const resolved = resolveItems(items, ctx.catalog, ctx.weakestSection, { weakFamilies: ctx.weakFamilies, weakestType: ctx.weakestType });
 

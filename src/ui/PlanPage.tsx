@@ -1,8 +1,10 @@
+import { useState } from 'preact/hooks';
 import { compareLocal, formatFr } from '../domain/dates';
-import { SCENARIO_LABEL } from '../domain/plan';
+import { PLAN_START, SCENARIO_LABEL } from '../domain/plan';
 import { BLOCKED, refLabel } from '../domain/books';
-import type { ItemStatus, WeekStatus } from '../domain/schedule';
-import { hm } from '../domain/today';
+import { buildPlan, switchScenario, type ItemStatus, type WeekStatus } from '../domain/schedule';
+import { hm, offerF13 } from '../domain/today';
+import { F13Offer } from './F13Offer';
 import { usePlan } from './usePlan';
 import { ModeChoice } from './Welcome';
 
@@ -19,10 +21,11 @@ const STATE_CLASS: Record<ItemStatus['state'], string> = {
 const short = (d: string) => formatFr(d, false).replace(/^\S+ /, '');
 
 export function PlanPage() {
-  const { data, error, reload } = usePlan();
+  const { data, error, reload, update } = usePlan();
+  const [tab, setTab] = useState<'current' | 'old'>('current');
   if (error) return <p class="report ko">Erreur de lecture des données : {error}</p>;
   if (!data) return <p class="muted">Chargement…</p>;
-  const { ctx, plan } = data;
+  const { ctx } = data;
   if (data.planMode.mode === 'free') {
     return (
       <section class="card" data-testid="plan-free">
@@ -34,12 +37,34 @@ export function PlanPage() {
     );
   }
 
+  const isF13 = ctx.state.scenario === 'F13';
+  const old = isF13 && tab === 'old';
+  // Ancien plan : calendrier d'origine (test le 6 févr.), recalculé pour l'affichage seulement. Rien n'est enregistré.
+  const plan = old ? buildPlan({ ...ctx, state: { ...ctx.state, scenario: 'B', rebaseOn: PLAN_START, arbiterMock3: false } }) : data.plan;
+  const tabBtn = (id: typeof tab, label: string) => (
+    <button role="tab" aria-selected={tab === id} class={`chip-btn ${tab === id ? 'on' : ''}`} onClick={() => setTab(id)}>
+      {label}
+    </button>
+  );
   return (
     <div>
-      <p class="small">
-        Scénario : <strong>{SCENARIO_LABEL[plan.scenario]}</strong>. L’appli propose, tu valides : elle ne change jamais de scénario
-        seule (décision au mock 2, saisie en V1.5).
-      </p>
+      {isF13 && (
+        <div class="chips" role="tablist" aria-label="Plan">
+          {tabBtn('current', 'Plan du 13 févr.')}
+          {tabBtn('old', 'Ancien plan (6 févr.)')}
+        </div>
+      )}
+      {offerF13(ctx.state.scenario, ctx.today) && <F13Offer onAccept={() => update(switchScenario(ctx.state, 'F13', ctx.today, new Date()))} />}
+      {old ? (
+        <p class="notice small" data-testid="old-plan">
+          Ancien plan, pour consultation : ses dates d’origine, avec tes questions faites. Aujourd’hui suit le plan du 13 févr.
+        </p>
+      ) : (
+        <p class="small">
+          Scénario : <strong>{SCENARIO_LABEL[plan.scenario]}</strong>{isF13 ? ' ' : '. '}L’appli propose, tu valides : elle ne change jamais de scénario
+          seule{isF13 ? '' : ' (décision au mock 2, saisie en V1.5)'}.
+        </p>
+      )}
       {Object.entries(BLOCKED).map(([id, why]) => (
         <p key={id} class="notice small" data-testid="blocked">
           Question bloquée, retirée de toutes les séances : {why}

@@ -60,7 +60,7 @@ function newDecision(mock: Mock, all: Mock[], state: PlanState, settings: Settin
     mockId: mock.id,
     n: mock.n,
     total: mock.total,
-    proposal: propose(mock, { locked: state.scenarioLocked, arbiterPending: !!mock.arbiter, schoolPriority: settings.schoolPriority }, settings),
+    proposal: propose(mock, { locked: state.scenarioLocked, arbiterPending: !!mock.arbiter, schoolPriority: settings.schoolPriority, fixedDate: state.scenario === 'F13' }, settings),
     priority: null,
     alerts: alertsFor(mock, all, settings),
     shift: timeShareShift(mock, settings.timeShare, settings),
@@ -318,7 +318,7 @@ function MockForm({
     const mock: Mock = { ...input, id: uuid(), updatedAt: now };
     const proposal = propose(
       mock,
-      { locked: env.state.scenarioLocked, arbiterPending: !!input.arbiter, schoolPriority: env.settings.schoolPriority },
+      { locked: env.state.scenarioLocked, arbiterPending: !!input.arbiter, schoolPriority: env.settings.schoolPriority, fixedDate: env.state.scenario === 'F13' },
       env.settings,
     );
     const all = [...env.mocks, mock];
@@ -409,7 +409,7 @@ function DecisionCard({ dec, env, onDone, blockedBy }: { dec: Decision; env: Env
   // réponse « École prioritaire ? » : une décision reproposée après une annulation reste juste.
   const proposal = propose(
     mock,
-    { locked: env.state.scenarioLocked, arbiterPending: !!mock.arbiter && env.state.arbiterMock3, schoolPriority: proposalAsksPriority(mock, env) ? prio : null },
+    { locked: env.state.scenarioLocked, arbiterPending: !!mock.arbiter && env.state.arbiterMock3, schoolPriority: proposalAsksPriority(mock, env) ? prio : null, fixedDate: env.state.scenario === 'F13' },
     env.settings,
   );
   const asksPriority = proposal.asksPriority;
@@ -509,5 +509,5 @@ function SchoolPriority({ settings, onChange }: { settings: Settings; onChange: 
 
 /** La décision de ce mock pose-t-elle la question « École prioritaire ? » dans l'état actuel ? */
 function proposalAsksPriority(mock: Mock, env: Env): boolean {
-  return propose(mock, { locked: env.state.scenarioLocked, arbiterPending: !!mock.arbiter && env.state.arbiterMock3, schoolPriority: null }, env.settings).asksPriority;
+  return propose(mock, { locked: env.state.scenarioLocked, arbiterPending: !!mock.arbiter && env.state.arbiterMock3, schoolPriority: null, fixedDate: env.state.scenario === 'F13' }, env.settings).asksPriority;
 }

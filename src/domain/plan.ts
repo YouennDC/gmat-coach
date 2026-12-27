@@ -4,8 +4,9 @@
 import type { BookId, Diff, QType, Section } from './books.ts';
 import { addDays, compareLocal, isoWeekday, type LocalDate } from './dates.ts';
 
-export type Scenario = 'undecided' | 'A' | 'B' | 'A-retest';
-export type WeekScenario = 'common' | 'A' | 'B';
+/** F13 : test le 13 févr. (décision du 27/12). Les autres scénarios forment l'ancien plan, gardé consultable. */
+export type Scenario = 'undecided' | 'A' | 'B' | 'A-retest' | 'F13';
+export type WeekScenario = 'common' | 'A' | 'B' | 'F13';
 /** none = sans chrono ; blocks = chrono par blocs de 10 ; strict = chrono strict. */
 export type Timed = 'none' | 'blocks' | 'strict';
 export type ItemKind = 'course' | 'range' | 'filter' | 'mock' | 'analysis' | 'review' | 'milestone' | 'test' | 'generated';
@@ -358,6 +359,105 @@ function fridayGenerated(): PlanItem[] {
 
 export const ITEMS: PlanItem[] = [...BASE_ITEMS, ...fridayGenerated()];
 
+// ---------------------------------------------------------------------------
+// Plan du 13 févr. (décision du 27/12) : S1–S6 inchangées, une semaine de rattrapage (S7), puis le contenu de
+// S7-B à S11-B décalé de 7 jours ; 30 questions Data Insights générées par semaine.
+// ---------------------------------------------------------------------------
+
+export const F13_TEST_DATE: LocalDate = '2027-02-13';
+/** Premier jour où le nouveau plan est proposé. */
+export const F13_FROM: LocalDate = '2026-12-27';
+
+export const F13_WEEKS: WeekDef[] = [
+  { id: 'S7', scenario: 'F13', start: '2027-01-04', end: '2027-01-10', hours: 11.5, timed: 'blocks', content: 'Rattrapage, mock 2' },
+  { id: 'S8', scenario: 'F13', start: '2027-01-11', end: '2027-01-17', hours: 11.5, timed: 'blocks', content: 'Reviews Medium' },
+  { id: 'S9', scenario: 'F13', start: '2027-01-18', end: '2027-01-24', hours: 11.5, timed: 'strict', content: 'Hard, chrono strict, mock 3' },
+  { id: 'S10', scenario: 'F13', start: '2027-01-25', end: '2027-01-31', hours: 11.5, timed: 'strict', content: 'QR Hard, mock 4' },
+  { id: 'S11', scenario: 'F13', start: '2027-02-01', end: '2027-02-07', hours: 11.5, timed: 'strict', content: 'Verbal Hard, mock 5' },
+  { id: 'S12', scenario: 'F13', start: '2027-02-08', end: '2027-02-12', hours: 6, timed: 'strict', content: 'Hard Reviews, révisions, test' },
+];
+
+/** Éléments de l'ancien plan sans objet pour le 13 févr. (tests des 9 janv. et 6 févr., mock 2 du 2 janv.). */
+const F13_DROPPED = new Set(['S1-RESERVER-6-FEVR', 'S3-VERIFIER-REPORT', 'S3-RESERVER-9-JANV', 'S6-MOCK2', 'S6-DECISION']);
+
+const genDI = (week: string, slug: string, date: LocalDate, minutes: number, timed: Timed): PlanItem => ({
+  id: `${week}-GEN-DI${slug}`,
+  week,
+  kind: 'generated',
+  label: '10 questions Data Insights générées (TA / GI / MSR)',
+  section: 'DI',
+  gen: { types: GEN_DI_TYPES, count: 10 },
+  minutes,
+  date,
+  protected: true,
+  timed,
+  note: 'Questions générées par le code (1 ensemble Multi-Source Reasoning + 7 Table Analysis / Graphics Interpretation) : absentes des livres.',
+});
+
+/**
+ * 30 questions générées par semaine : le vendredi (45 min, comme avant), plus le lundi et le mercredi (30 min).
+ * Ces deux jours sur site n'ont aucune séance du plan : le reste du plan garde tout son temps.
+ * Pas de vendredi en S12 : c'est la veille du test.
+ */
+function f13Generated(): PlanItem[] {
+  const s6 = WEEKS.find((w) => w.id === 'S6')!;
+  return [s6, ...F13_WEEKS].flatMap((w) => [
+    genDI(w.id, '-LUN', w.start, 30, w.timed),
+    genDI(w.id, '-MER', addDays(w.start, 2), 30, w.timed),
+    // Le vendredi de S6 est déjà dans les éléments communs.
+    ...(w.id === 'S6' || w.id === 'S12' ? [] : [genDI(w.id, '', addDays(w.start, 4), 45, w.timed)]),
+  ]);
+}
+
+const F13_ITEMS: PlanItem[] = [
+  {
+    id: 'S6-RESERVER-13-FEVR',
+    week: 'S6',
+    kind: 'milestone',
+    label: 'Réserver (ou déplacer) le test au 13 févr.',
+    date: '2026-12-28',
+    remind: 'until-done',
+    protected: true,
+    timed: 'none',
+    note: 'Vérifie sur mba.com les places disponibles et, si un test est déjà réservé, les frais de report.',
+  },
+  mock('S7', 2, '2027-01-09'),
+  {
+    id: 'S7-ANALYSE-MOCK2',
+    week: 'S7',
+    kind: 'analysis',
+    label: 'Analyse du mock 2',
+    minutes: 120,
+    date: '2027-01-10',
+    protected: true,
+    timed: 'none',
+  },
+  range('S8', 'vr', 'CR', 188, 235, 'blocks'),
+  range('S8', 'vr', 'RC', 48, 109, 'blocks'),
+  range('S8', 'qr', 'PS', 83, 151, 'blocks', 'odd'),
+  range('S9', 'og', 'DS', 365, 407, 'strict'),
+  range('S9', 'og', 'TPA', 444, 455, 'strict'),
+  range('S9', 'og', 'CR', 738, 770, 'strict'),
+  mock('S9', 3, '2027-01-23'),
+  range('S10', 'og', 'PS', 177, 271, 'strict'),
+  mock('S10', 4, '2027-01-30'),
+  range('S11', 'og', 'CR', 771, 801, 'strict'),
+  range('S11', 'og', 'RC', 560, 619, 'strict'),
+  mock('S11', 5, '2027-02-06'),
+  {
+    id: 'S12-HARD-REVIEWS',
+    week: 'S12',
+    kind: 'filter',
+    label: 'Hard Reviews de la section la plus faible (≤ 35)',
+    filter: { books: ['qr', 'vr'], diff: 'H', dynamic: 'weakest-section-hard-reviews', count: 35 },
+    protected: false,
+    timed: 'strict',
+    note: 'QRv 152–207, VRv 236–290 ou VRv 110–143 selon la section la plus faible.',
+  },
+  { id: 'S12-TEST', week: 'S12', kind: 'test', label: 'Test GMAT', date: F13_TEST_DATE, protected: true, timed: 'strict' },
+  ...f13Generated(),
+];
+
 /** Semaines d'un scénario. Tant que rien n'est décidé, on affiche B (le plus long) par défaut. */
 export function weeksFor(scenario: Scenario): WeekDef[] {
   const common = WEEKS.filter((w) => w.scenario === 'common');
@@ -369,6 +469,8 @@ export function weeksFor(scenario: Scenario): WeekDef[] {
     case 'A-retest':
       // Après un test le 9 janv. : S8-B à S11-B pour un retest le 6 févr.
       return [...common, ...a, ...b.filter((w) => w.id !== 'S7-B')];
+    case 'F13':
+      return [...common.map((w) => (w.id === 'S6' ? { ...w, hours: 11.5, content: 'Medium, chrono par blocs de 10' } : w)), ...F13_WEEKS];
     case 'B':
     case 'undecided':
       return [...common, ...b];
@@ -377,7 +479,8 @@ export function weeksFor(scenario: Scenario): WeekDef[] {
 
 export function itemsFor(scenario: Scenario): PlanItem[] {
   const ids = new Set(weeksFor(scenario).map((w) => w.id));
-  return ITEMS.filter((i) => ids.has(i.week));
+  const items = ITEMS.filter((i) => ids.has(i.week));
+  return scenario === 'F13' ? [...items.filter((i) => !F13_DROPPED.has(i.id)), ...F13_ITEMS] : items;
 }
 
 export const SCENARIO_LABEL: Record<Scenario, string> = {
@@ -385,4 +488,5 @@ export const SCENARIO_LABEL: Record<Scenario, string> = {
   A: 'A — test le 9 janv.',
   B: 'B — test le 6 févr.',
   'A-retest': 'A puis retest le 6 févr.',
+  F13: 'test le 13 févr.',
 };
