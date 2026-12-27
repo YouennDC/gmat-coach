@@ -58,7 +58,7 @@ function Axes({ chart }: { chart: Chart }) {
         </g>
       ))}
       {chart.yMin > 0 && (
-        <text x={M.left - 8} y={H - M.bottom + 16} text-anchor="end" class="tick muted-tick">
+        <text x={4} y={H - M.bottom + 36} text-anchor="start" class="tick muted-tick">
           (axis starts at {fmt(chart.yMin)})
         </text>
       )}

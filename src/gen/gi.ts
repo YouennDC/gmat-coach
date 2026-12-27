@@ -1,3 +1,6 @@
+// Résolveur, outils communs et versions 1 à 3 (figées, pour rejouer les questions déjà faites).
+// Les nouvelles questions viennent de gi4.ts.
+//
 // Graphics Interpretation : un graphique SVG (barres, barres empilées, courbes, nuage, camembert) et
 // deux menus déroulants, sans point partiel. Chaque menu porte une spécification exécutable que le
 // résolveur indépendant (solveGI) réévalue sur les données tracées, avec une tolérance de lecture.
@@ -11,7 +14,7 @@
 //  - sens d'une relation : |r| ≥ 0,6 (positive/négative) ou ≤ 0,15 (pas de relation nette).
 
 import { derive, rng, type Rng } from './rng.ts';
-import type { Chart, ChartType, GIBlank, GIQuestion, GISpec, NamedError } from './types.ts';
+import type { Chart, ChartType, GIBlank, GIExpr, GIQuestion, GISpec, NamedError } from './types.ts';
 
 /**
  * v2 (4/12) : distracteur « units » rétabli.
@@ -19,8 +22,7 @@ import type { Chart, ChartType, GIBlank, GIQuestion, GISpec, NamedError } from '
  * illisibles sont écartés et les points d'un nuage ne se superposent plus.
  * Les identifiants v1 et v2 restent rejouables à l'identique.
  */
-export const GI_VERSION = 3;
-export const GI_SUPPORTED_VERSIONS = [1, 2, 3];
+const LAST_FROZEN = 3;
 /** v3 : écart relatif maximal entre la bonne option et la vraie valeur. */
 export const MAX_OPTION_ERROR = 0.1;
 /** v3 : au-delà de cette incertitude de lecture (relative), la valeur ne se lit pas sur le graphique. */
@@ -39,7 +41,7 @@ export function giDiagnostics(): Record<string, number> {
   return out;
 }
 
-const INSTRUCTIONS = 'Select the option from each drop-down menu that best completes each statement based on the information in the graph.';
+export const INSTRUCTIONS = 'Select the option from each drop-down menu that best completes each statement based on the information in the graph.';
 
 // ---------------------------------------------------------------------------
 // Contextes (santé, éducation, environnement, sciences, économie)
@@ -72,7 +74,7 @@ const SCATTER: Array<{ id: string; title: string; x: string; y: string; xr: [num
   { id: 'beds', title: 'Size and average stay of hospitals', x: 'Beds', y: 'Average stay (days)', xr: [100, 600], yr: [2, 14] },
   { id: 'altitude', title: 'Altitude and average temperature of towns', x: 'Altitude (m)', y: 'Average temperature (°C)', xr: [0, 2000], yr: [0, 30] },
 ];
-const PIE: Array<{ id: string; title: string; slices: string[]; base: string }> = [
+export const PIE: Array<{ id: string; title: string; slices: string[]; base: string }> = [
   { id: 'budget', title: 'City budget allocation', slices: ['Education', 'Health', 'Transport', 'Housing', 'Parks', 'Safety'], base: 'millions of dollars' },
   { id: 'land', title: 'Land use in a county', slices: ['Farmland', 'Forest', 'Urban', 'Wetland', 'Grassland', 'Water'], base: 'square kilometers' },
   { id: 'survey', title: 'Preferred commuting mode in a survey', slices: ['Car', 'Bus', 'Train', 'Bicycle', 'Walking', 'Other'], base: 'respondents' },
@@ -80,10 +82,10 @@ const PIE: Array<{ id: string; title: string; slices: string[]; base: string }> 
 ];
 
 const YEARS = (n: number, start: number) => Array.from({ length: n }, (_, i) => String(start + i));
-const fmtN = (x: number, d = 0) => x.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
-const pct = (x: number) => `${fmtN(x)}%`;
+export const fmtN = (x: number, d = 0) => x.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+export const pct = (x: number) => `${fmtN(x)}%`;
 const snap = (x: number, s: number) => Math.round(x / s) * s;
-const cap = (s: string) => s[0]!.toUpperCase() + s.slice(1);
+export const cap = (s: string) => s[0]!.toUpperCase() + s.slice(1);
 
 /** Tolérance de lecture : valeurs sur les graduations (niv. 1), à mi-graduation (2), au cinquième ensuite. */
 const readTolFor = (step: number, level: number) => (level <= 1 ? step / 10 : level === 2 ? step / 8 : step / 4);
@@ -117,6 +119,74 @@ function pearson(points: Array<[number, number]>): number {
 }
 
 const tooClose = (v: number, t: number, tol: number) => v === t || Math.abs(v - t) < tol - EPS;
+
+/**
+ * v4 : calcule une expression, puis la recalcule en décalant chaque lecture d'une tolérance. La somme
+ * des écarts est l'incertitude. Barres empilées : on lit les frontières des segments, pas les segments.
+ */
+function evalExpr(chart: Chart, expr: GIExpr): GIVerdict {
+  const t = chart.labeled ? 0 : chart.readTol;
+  const stacked = chart.type === 'stacked';
+  const reads = chart.series.map((x, s) => x.values.map((v, c) => (stacked ? chart.series.slice(0, s + 1).reduce((a, y) => a + y.values[c]!, 0) : v)));
+  const cell = (s: number, c: number) => reads[s]![c]! - (stacked && s > 0 ? reads[s - 1]![c]! : 0);
+  let invalid: string | undefined;
+  const chosen = new Map<GIExpr, number>(); // catégorie retenue par « at », fixée sur les vraies valeurs
+  const run = (x: GIExpr): number => {
+    switch (x.e) {
+      case 'cell':
+        return cell(x.s, x.c);
+      case 'const':
+        return x.v;
+      case 'at': {
+        let c = chosen.get(x);
+        if (c === undefined) {
+          const totals = chart.categories.map((_, k) => x.by.reduce((a, s) => a + cell(s, k), 0));
+          const order = totals.map((v, k) => ({ v, k })).sort((a, b) => (x.dir === 'high' ? b.v - a.v : a.v - b.v));
+          if (Math.abs(order[0]!.v - order[1]!.v) < Math.max(2 * t * (stacked ? 1 : x.by.length), EPS) - EPS) invalid = 'extrême trop proche du deuxième';
+          c = order[0]!.k;
+          chosen.set(x, c);
+        }
+        return x.s.reduce((a, s) => a + cell(s, c), 0);
+      }
+      case 'sum':
+      case 'mean': {
+        const total = x.xs.reduce((a, y) => a + run(y), 0);
+        return x.e === 'sum' ? total : total / x.xs.length;
+      }
+      case 'diff':
+        return run(x.a) - run(x.b);
+      case 'times':
+        return run(x.a) * run(x.b);
+      case 'quot':
+      case 'growth': {
+        const a = run(x.a);
+        const b = run(x.b);
+        const den = x.e === 'quot' ? b : a;
+        if (Math.abs(den) < EPS) {
+          invalid = 'division par zéro';
+          return 0;
+        }
+        return x.e === 'quot' ? a / b : ((b - a) / a) * 100;
+      }
+    }
+  };
+  const value = run(expr);
+  let tol = 0;
+  if (t > 0 && !invalid) {
+    for (const row of reads) {
+      for (let c = 0; c < row.length; c++) {
+        const keep = row[c]!;
+        row[c] = keep + t;
+        const up = Math.abs(run(expr) - value);
+        row[c] = keep - t;
+        const down = Math.abs(run(expr) - value);
+        row[c] = keep;
+        tol += Math.max(up, down);
+      }
+    }
+  }
+  return { value, tol, ...(invalid ? { invalid } : {}) };
+}
 
 export function solveGI(chart: Chart, spec: GISpec): GIVerdict {
   const t = chart.labeled ? 0 : chart.readTol;
@@ -173,6 +243,38 @@ export function solveGI(chart: Chart, spec: GISpec): GIVerdict {
       const vs = chart.series[0]!.values;
       return { value: (vs[spec.i]! / vs.reduce((s, x) => s + x, 0)) * 100, tol: 0 };
     }
+    case 'expr': {
+      const { value, tol, invalid } = evalExpr(chart, spec.x);
+      return { value: spec.abs ? Math.abs(value) : value, tol, ...(invalid ? { invalid } : {}) };
+    }
+    case 'best': {
+      const all = spec.xs.map((x) => evalExpr(chart, x));
+      const bad = all.find((v) => v.invalid);
+      if (bad) return bad;
+      const order = all.map((v, i) => ({ ...v, i })).sort((a, b) => (spec.dir === 'high' ? b.value - a.value : a.value - b.value));
+      const gap = Math.abs(order[0]!.value - order[1]!.value);
+      if (gap <= EPS || gap < order[0]!.tol + order[1]!.tol - EPS) return { value: -1, tol: 0, invalid: 'extrême trop proche du deuxième' };
+      return { value: order[0]!.i + (spec.offset ?? 0), tol: 0 };
+    }
+    case 'count-more': {
+      let n = 0;
+      for (const [a, b] of spec.pairs) {
+        const d = evalExpr(chart, { e: 'diff', a, b });
+        if (d.invalid) return d;
+        if (Math.abs(d.value) <= EPS || Math.abs(d.value) < d.tol - EPS) return { value: 0, tol: 0, invalid: 'deux valeurs trop proches' };
+        if (d.value > 0) n++;
+      }
+      return { value: n, tol: 0 };
+    }
+    case 'cond-share': {
+      const pts = chart.points!;
+      if (pts.some(([x, y]) => tooClose(x, spec.x, chart.xReadTol ?? 0) || tooClose(y, spec.y, t))) return { value: 0, tol: 0, invalid: 'point trop proche d’un seuil' };
+      const share = (side: Array<[number, number]>) => (100 * side.filter(([, y]) => y > spec.y).length) / side.length;
+      const right = pts.filter(([x]) => x > spec.x);
+      const left = pts.filter(([x]) => x < spec.x);
+      if (right.length < 3 || left.length < 3) return { value: 0, tol: 0, invalid: 'trop peu de points d’un côté' };
+      return { value: share(right) - (spec.minusLeft ? share(left) : 0), tol: 0 };
+    }
     case 'pie-times': {
       const vs = chart.series[0]!.values;
       return { value: vs[spec.i]! / vs[spec.j]!, tol: 0 };
@@ -225,7 +327,7 @@ export function validateGI(q: GIQuestion): { ok: boolean; problems: string[] } {
 // Options
 // ---------------------------------------------------------------------------
 
-interface Cand {
+export interface Cand {
   v: number;
   err: NamedError | null;
 }
@@ -235,10 +337,10 @@ interface Cand {
  * v2 (correction du 4/12) : le distracteur « units » (lecture sans le × 1 000) n'est plus arrondi à
  * l'espacement des options — en v1 il tombait à 0 et disparaissait.
  */
-let modelVersion = GI_VERSION;
+let modelVersion = LAST_FROZEN;
 
 /** 4 options triées : la bonne + 3 distracteurs (les erreurs nommées d'abord). */
-function finalize(correct: number, distractors: Cand[], fmt: (x: number) => string, max = 4) {
+export function finalize(correct: number, distractors: Cand[], fmt: (x: number) => string, max = 4) {
   const keys = new Set([fmt(correct)]);
   const chosen: Cand[] = [{ v: correct, err: null }];
   for (const c of distractors) {
@@ -282,7 +384,7 @@ function closestBlank(text: string, spec: GISpec, chart: Chart, raw: Cand[], fmt
   return uniqueAnswer(b, truth) === b.answer ? b : reject(`${spec.op} : réponse non unique`);
 }
 
-function closestBlankV3(text: string, spec: GISpec, truth: GIVerdict, floor: number, g: number, raw: Cand[], fmt: (x: number) => string, unitStep: number, fineStep: number): GIBlank | null {
+export function closestBlankV3(text: string, spec: GISpec, truth: GIVerdict, floor: number, g: number, raw: Cand[], fmt: (x: number) => string, unitStep: number, fineStep: number, limit = Infinity): GIBlank | null {
   // Arrondi décimal final : évite 2.3000000000000003 quand le pas est de 0,1.
   const roundTo = (x: number, u: number) => Math.round(Math.round(x / u) * u * 1e6) / 1e6;
   const steps = [...[10, 5, 1].map((k) => k * unitStep).filter((x) => x <= g), fineStep];
@@ -293,7 +395,7 @@ function closestBlankV3(text: string, spec: GISpec, truth: GIVerdict, floor: num
   const far = (v: number) => Math.abs(v - truth.value) - dBest >= floor - EPS;
   const kept: Cand[] = [];
   // Une part du total ne peut pas atteindre 100 % : une telle option s'éliminerait sans calcul.
-  const max = spec.op === 'stack-share' || spec.op === 'pie-share' ? 100 : Infinity;
+  const max = spec.op === 'stack-share' || spec.op === 'pie-share' ? 100 : limit;
   const add = (c: Cand) => {
     // Deux mauvaises options presque égales se désigneraient l'une l'autre : au moins g/2 entre elles.
     if (c.v > 0 && c.v < max && c.v !== correct && far(c.v) && kept.every((o) => Math.abs(o.v - c.v) >= g / 2 - EPS)) kept.push(c);
@@ -314,7 +416,7 @@ function closestBlankV3(text: string, spec: GISpec, truth: GIVerdict, floor: num
   return uniqueAnswer(b, truth) === b.answer ? b : reject(`${spec.op} : réponse non unique`);
 }
 
-function exactBlank(text: string, spec: GISpec, chart: Chart, raw: Cand[], fmt: (x: number) => string, lo: number, hi: number): GIBlank | null {
+export function exactBlank(text: string, spec: GISpec, chart: Chart, raw: Cand[], fmt: (x: number) => string, lo: number, hi: number): GIBlank | null {
   const truth = solveGI(chart, spec);
   if (truth.invalid) return reject(`${spec.op} : ${truth.invalid}`);
   const correct = truth.value;
@@ -326,7 +428,7 @@ function exactBlank(text: string, spec: GISpec, chart: Chart, raw: Cand[], fmt: 
 }
 
 /** Seuil « rond » entre les valeurs, à ≥ 1 tolérance de chacune (graduation, puis mi-graduation, puis quart). */
-function pickThreshold(r: Rng, values: number[], step: number, tol: number): number | null {
+export function pickThreshold(r: Rng, values: number[], step: number, tol: number): number | null {
   const lo = Math.min(...values);
   const hi = Math.max(...values);
   const tiers: number[][] = [[], [], []];
@@ -557,7 +659,7 @@ function lineChart(r: Rng, level: number) {
   return pickTwo(r, chart, blanks);
 }
 
-function scatterChart(r: Rng, level: number) {
+export function scatterChart(r: Rng, level: number) {
   const ctx = r.pick(SCATTER);
   const n = level <= 2 ? 15 : level >= 5 ? 25 : r.int(18, 22);
   const [x0, x1] = ctx.xr;
@@ -714,6 +816,8 @@ function explain(chart: Chart, b: GIBlank): string {
       return `Share = slice / total ≈ ${v.value.toFixed(1)}%, closest to ${ans}.`;
     case 'pie-times':
       return `Ratio of the two slices ≈ ${v.value.toFixed(2)}, closest to ${ans}.`;
+    default: // v4 : l'explication est écrite avec le menu (gi4.ts)
+      return b.explanation;
   }
 }
 
@@ -729,9 +833,9 @@ const TYPES_BY_LEVEL: Record<number, ChartType[]> = {
   5: ['bar', 'stacked', 'line', 'scatter'],
 };
 
-export const giId = (level: number, seed: number) => `gen:gi:${modelVersion}:${level}:${seed}`;
+const giId = (level: number, seed: number) => `gen:gi:${modelVersion}:${level}:${seed}`;
 
-export function generateGIOnce(level: number, seed: number): GIQuestion | null {
+function generateGIOnce(level: number, seed: number): GIQuestion | null {
   const r = rng(seed);
   const type = r.pick(TYPES_BY_LEVEL[level]!);
   const built =
@@ -743,8 +847,8 @@ export function generateGIOnce(level: number, seed: number): GIQuestion | null {
   return v.ok ? q : reject(`validation : ${v.problems[0]}`);
 }
 
-/** `version` : la dernière par défaut ; 1 ou 2 pour rejouer à l'identique une question déjà créée. */
-export function generateGI(level: number, seed: number, maxTries = 20, version: number = GI_VERSION): { q: GIQuestion; tries: number } | null {
+/** Rejoue à l'identique une question des versions 1 à 3. */
+export function generateFrozenGI(level: number, seed: number, maxTries: number, version: number): { q: GIQuestion; tries: number } | null {
   const before = modelVersion;
   modelVersion = version;
   try {

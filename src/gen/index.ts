@@ -1,6 +1,6 @@
 // Point d'entrée des générateurs : générer, régénérer depuis l'identifiant, corriger, nommer.
 
-import { generateGI, GI_SUPPORTED_VERSIONS, GI_VERSION } from './gi.ts';
+import { generateGI, GI_SUPPORTED_VERSIONS, GI_VERSION } from './gi4.ts';
 import { generateMSRSet, msrQuestion, MSR_SET_SIZE, MSR_VERSION, type MSRSet } from './msr.ts';
 import { freshSeed } from './rng.ts';
 import { generateTA, TA_SUPPORTED_VERSIONS, TA_VERSION } from './ta2.ts';
@@ -99,7 +99,7 @@ export function generatedSplit(types: GenType[], count: number): { sets: number;
 /** Ce qui donne l'impression de déjà-vu : le scénario et les familles de questions. */
 function tagsOf(q: GeneratedQuestion): string[] {
   if (q.kind === 'TA') return [q.context, ...q.statements.map((s) => s.family ?? s.spec.op)];
-  if (q.kind === 'GI') return [q.context, q.chart.type];
+  if (q.kind === 'GI') return [q.context, q.chart.type, ...q.blanks.map((b) => b.family ?? b.spec.op)];
   return [q.context];
 }
 

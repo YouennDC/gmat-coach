@@ -45,6 +45,7 @@ export const NAMED_ERRORS = {
   'absolute-vs-percent': 'Used the change in amount instead of the percent change (or the reverse).',
   'raw-not-ratio': 'Compared the raw totals without dividing.',
   'percent-not-amount': 'Compared the percents without applying them to their totals.',
+  complement: 'Took the opposite: the values that do not meet the condition.',
   'overlooked-invariance': 'Every allowed value gives the same result, so it can be determined.',
 } as const;
 export type NamedError = keyof typeof NAMED_ERRORS;
@@ -169,6 +170,15 @@ export interface Chart {
   labeled?: boolean;
 }
 
+/** v4 : calcul enchaîné sur les valeurs du graphique (l'incertitude de lecture est propagée). */
+export type GIExpr =
+  | { e: 'cell'; s: number; c: number }
+  /** Valeur de la série `s` dans la catégorie où la somme des séries `by` est la plus haute ou la plus basse. */
+  | { e: 'at'; s: number[]; by: number[]; dir: 'high' | 'low' }
+  | { e: 'sum' | 'mean'; xs: GIExpr[] }
+  | { e: 'const'; v: number }
+  | { e: 'diff' | 'quot' | 'times' | 'growth'; a: GIExpr; b: GIExpr }; // growth : variation relative de a vers b
+
 /** Spécification exécutable d'un menu déroulant (réévaluée par le résolveur indépendant). */
 export type GISpec =
   | { op: 'ratio'; a: [number, number]; b: [number, number] } // [série, catégorie]
@@ -181,7 +191,13 @@ export type GISpec =
   | { op: 'corr' }
   | { op: 'count-quadrant'; x: number; y: number }
   | { op: 'pie-share'; i: number }
-  | { op: 'pie-times'; i: number; j: number };
+  | { op: 'pie-times'; i: number; j: number }
+  // v4
+  | { op: 'expr'; x: GIExpr; abs?: boolean }
+  | { op: 'best'; xs: GIExpr[]; dir: 'high' | 'low'; offset?: number } // index (+ offset) de l'expression extrême
+  | { op: 'count-more'; pairs: Array<[GIExpr, GIExpr]> } // nombre de couples où a > b
+  /** % des points à droite de x qui sont au-dessus de y ; `minusLeft` : moins le même % à gauche de x. */
+  | { op: 'cond-share'; x: number; y: number; minusLeft?: boolean };
 
 /** exact : la bonne option est la valeur exacte ; closest : l'option la plus proche (« approximately »). */
 export type GIMatch = 'exact' | 'closest' | 'category';
@@ -198,6 +214,8 @@ export interface GIBlank {
   /** Erreur nommée de chaque option (null pour la bonne réponse). */
   errors: Array<NamedError | null>;
   explanation: string;
+  /** v4 : famille du menu (rotation). */
+  family?: string;
 }
 
 export interface GIQuestion {

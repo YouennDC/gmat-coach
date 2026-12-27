@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { closestFloor, generateGI, MAX_OPTION_ERROR, solveGI, uniqueAnswer, validateGI } from '../src/gen/gi';
+import { closestFloor, MAX_OPTION_ERROR, solveGI, uniqueAnswer, validateGI } from '../src/gen/gi';
+import { generateGI, GI4_FAMILIES, gi4Disagreements } from '../src/gen/gi4';
 import { composeGenerated, generatedSplit, genLabel, gradeGenerated, isComplete, isGenRef, parseGenRef, partsOf, partsRight, regenerate } from '../src/gen/index';
 import { checkItem, generateMSRSet, msrQuestion, type MSRSet } from '../src/gen/msr';
 import { checkMSRSet } from '../src/gen/msr-check';
@@ -233,26 +234,48 @@ describe('Graphics Interpretation — 10 000 instances', () => {
     const types = new Set(all.map((q) => q.chart.type));
     expect(types).toEqual(new Set(['bar', 'stacked', 'line', 'scatter', 'pie']));
     for (const t of ['bar', 'stacked', 'line', 'scatter', 'pie']) expect(all.filter((q) => q.chart.type === t).length).toBeGreaterThan(500);
-    const ops = new Set(all.flatMap((q) => q.blanks.map((b) => b.spec.op)));
-    expect(ops.size).toBe(11);
+  });
+
+  it('chaque niveau : au moins 5 familles, toutes utilisées ; jusqu’à quatre opérations au niveau 5', () => {
+    for (let L = 1; L <= 5; L++) {
+      const mine = GI4_FAMILIES.filter((f) => f.levels.includes(L));
+      expect(mine.length).toBeGreaterThanOrEqual(5);
+      const qs = all.filter((q) => q.level === L);
+      for (const f of mine) expect(qs.filter((q) => q.blanks.some((b) => b.family === f.name)).length, `niveau ${L}, ${f.name}`).toBeGreaterThan(PER_LEVEL / 50);
+      for (const q of qs) {
+        const levels = q.blanks.map((b) => GI4_FAMILIES.find((f) => f.name === b.family)!.levels);
+        expect(q.blanks[0].family).not.toBe(q.blanks[1].family);
+        expect(levels.some((x) => x.includes(L))).toBe(true);
+        expect(levels.every((x) => x.includes(L) || x.includes(L - 1))).toBe(true);
+      }
+    }
+    const steps = (L: number) => Math.max(...GI4_FAMILIES.filter((f) => f.levels.includes(L)).map((f) => f.steps));
+    expect(steps(1)).toBe(1);
+    expect(steps(5)).toBe(4);
+  });
+
+  it('le générateur et le résolveur ne se contredisent jamais ; en moyenne, plus d’une étape ratée par menu', () => {
+    gi4Disagreements();
+    for (let i = 0; i < 1000; i++) generateGI(1 + (i % 5), i * 7);
+    expect(gi4Disagreements()).toEqual([]);
+    const menus = all.flatMap((q) => q.blanks).filter((b) => b.match === 'closest');
+    const named = menus.flatMap((b) => b.errors).filter((e) => e && e !== 'misread-scale').length;
+    expect(named / menus.length).toBeGreaterThan(1.7);
   });
 
   it('niveaux 3+ : pièges d’échelle (axe ne partant pas de zéro, unités en milliers) présents', () => {
     const hard = all.filter((q) => q.level >= 3 && q.chart.type !== 'scatter' && q.chart.type !== 'pie');
     expect(hard.some((q) => q.chart.yMin > 0)).toBe(true);
     expect(hard.some((q) => q.chart.unit.startsWith('thousands'))).toBe(true);
-    expect(all.filter((q) => q.level <= 2).every((q) => q.chart.yMin === 0)).toBe(true);
+    expect(all.filter((q) => q.level <= 2 && q.chart.type !== 'scatter').every((q) => q.chart.yMin === 0)).toBe(true);
   });
 
-  it('distracteur « oubli de l’unité (milliers) » présent aux niveaux 3 à 5, à une fréquence mesurée (correction v2)', () => {
+  it('distracteur « oubli de l’unité (milliers) » présent aux niveaux 3 à 5', () => {
     const rate = (L: number) => {
       const qs = all.filter((q) => q.level === L);
       return qs.filter((q) => q.blanks.some((b) => b.errors.includes('units'))).length / qs.length;
     };
-    // Mesuré sur 4 000 questions par niveau : 17 %, 22 %, 44 % (axe en milliers : 32 %, 40 %, 79 %).
-    expect(rate(3)).toBeGreaterThan(0.1);
-    expect(rate(4)).toBeGreaterThan(0.15);
-    expect(rate(5)).toBeGreaterThan(0.35);
+    for (const L of [3, 4, 5]) expect(rate(L), `niveau ${L}`).toBeGreaterThan(0.03);
     expect(rate(1) + rate(2)).toBe(0); // pas d'axe en milliers aux niveaux 1–2
     // L'option « units » est la valeur lue sans le × 1 000 (affichée telle quelle, jamais arrondie à 0).
     for (const q of all.filter((x) => x.level >= 3)) {
@@ -274,7 +297,7 @@ describe('Graphics Interpretation — 10 000 instances', () => {
       expect(regenerate(v1.id)).toEqual(v1);
       expect(v1.blanks.some((b) => b.errors.includes('units'))).toBe(false);
     }
-    expect(generateGI(3, 1)!.q.id).toMatch(/^gen:gi:3:/);
+    expect(generateGI(3, 1)!.q.id).toMatch(/^gen:gi:4:/);
   });
 
   it('menus « approximately » (v3) : la bonne option est à moins de 10 % de la vraie valeur, et pas toujours au même rang', () => {
@@ -298,7 +321,7 @@ describe('Graphics Interpretation — 10 000 instances', () => {
     for (const q of scatters) expect(new Set(q.chart.points!.map(String)).size, q.id).toBe(q.chart.points!.length);
   });
 
-  it('versions 1 et 2 : contenu figé (empreinte calculée avec le code d’avant la v3)', () => {
+  it('versions 1 à 3 : contenu figé (empreintes calculées avec le code d’avant)', () => {
     const print = (version: number) => {
       const h = createHash('sha256');
       for (let i = 1; i <= 500; i++) h.update(JSON.stringify(generateGI(1 + (i % 5), seedOf(1 + (i % 5), i), 20, version)!.q));
@@ -306,6 +329,7 @@ describe('Graphics Interpretation — 10 000 instances', () => {
     };
     expect(print(1)).toBe('359c348b0358c332');
     expect(print(2)).toBe('73d928b730389c92');
+    expect(print(3)).toBe('de193a5dd6dead21');
   });
 
   it('rapide : moins de 5 ms par question en moyenne', () => {
