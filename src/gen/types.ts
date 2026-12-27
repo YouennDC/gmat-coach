@@ -39,6 +39,12 @@ export const NAMED_ERRORS = {
   'skip-rule': 'Stopped at the first item that did not fit instead of skipping it and continuing down the ranking.',
   'rank-order': 'Went through the ranking in the wrong order.',
   'assumed-value': 'Treated the unknown as fixed: other allowed values give a different result.',
+  // Table Analysis v2 : une étape du raisonnement manquée
+  'filter-skipped': 'Skipped the first condition and used all the rows of the table.',
+  'averaged-percents': 'Averaged the percents (or ratios) of the rows instead of recomputing one from the totals.',
+  'absolute-vs-percent': 'Used the change in amount instead of the percent change (or the reverse).',
+  'raw-not-ratio': 'Compared the raw totals without dividing.',
+  'percent-not-amount': 'Compared the percents without applying them to their totals.',
   'overlooked-invariance': 'Every allowed value gives the same result, so it can be determined.',
 } as const;
 export type NamedError = keyof typeof NAMED_ERRORS;
@@ -53,7 +59,37 @@ export interface TAColumn {
   /** Définition affichée sous le tableau (unité, période, mode de calcul). */
   definition: string;
   decimals: number;
+  /** Nombre entier exact (magasins, enseignants) : un seuil peut être égal à une valeur du tableau. */
+  exact?: boolean;
 }
+
+// Table Analysis v2 : une affirmation est une petite expression, évaluée pas à pas par le résolveur.
+/** Grandeur d'une ligne : lue, ou calculée à partir de deux colonnes. */
+export type TAQty =
+  | { q: 'col'; col: number }
+  | { q: 'change'; from: number; to: number } // variation en %
+  | { q: 'diff'; from: number; to: number }
+  | { q: 'ratio'; num: number; den: number }
+  | { q: 'part'; base: number; pct: number }; // base × pct / 100
+export type TACmp = '>' | '<' | '>=' | '<=';
+export interface TACond {
+  q: TAQty;
+  cmp: TACmp;
+  t: number;
+}
+/** Lignes retenues : liste imposée, puis conditions, puis les k plus hautes ou plus basses. */
+export interface TASet {
+  rows?: number[];
+  conds?: TACond[];
+  top?: { q: TAQty; k: number; dir: 'high' | 'low' };
+}
+export type TANum =
+  | { n: 'const'; v: number }
+  | { n: 'count'; set: TASet }
+  | { n: 'agg'; fn: 'sum' | 'mean' | 'median'; q: TAQty; set: TASet }
+  | { n: 'quot'; a: TANum; b: TANum; pct?: boolean }
+  | { n: 'growth'; a: TANum; b: TANum } // variation en % de a vers b
+  | { n: 'grow-again'; a: TANum; b: TANum }; // b × (b / a)
 
 /** Spécification exécutable d'une affirmation : réévaluée par le résolveur indépendant. */
 export type TASpec =
@@ -64,7 +100,11 @@ export type TASpec =
   | { op: 'argmax-is-argmin'; colMax: number; colMin: number }
   | { op: 'more-than-half'; col: number; cmp: '>' | '<'; t: number }
   | { op: 'all-imply'; if: { col: number; cmp: '>' | '<'; t: number }; then: { col: number; cmp: '>' | '<'; t: number } }
-  | { op: 'share-gt'; col: number; row: number; pct: number };
+  | { op: 'share-gt'; col: number; row: number; pct: number }
+  // v2
+  | { op: 'compare'; left: TANum; cmp: TACmp; right: TANum }
+  | { op: 'same-row'; a: TASet; b: TASet } // deux sélections d'une seule ligne
+  | { op: 'every'; set: TASet; cond: TACond };
 
 export type TAFormat = 'yes-no' | 'true-false' | 'consistent';
 
@@ -75,6 +115,9 @@ export interface TAStatement {
   /** Erreur nommée qui mène à la mauvaise réponse. */
   trap: NamedError;
   explanation: string;
+  /** v2 : famille de l'affirmation (rotation), et vrai si l'erreur `trap` mène bien à la mauvaise réponse. */
+  family?: string;
+  trapFlips?: boolean;
 }
 
 export interface TAQuestion {

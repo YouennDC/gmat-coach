@@ -1,11 +1,13 @@
-// Table Analysis : tableau triable (6 à 25 lignes) + 3 affirmations, sans point partiel.
+// Table Analysis : tableau triable + 3 affirmations, sans point partiel.
+// Ce fichier contient le résolveur et la version 1 du modèle, figée pour rejouer les questions déjà
+// faites. Les nouvelles questions viennent de ta2.ts.
 // Le générateur choisit la vérité visée puis construit le seuil ; le résolveur (solveTA), écrit
 // séparément, réévalue chaque affirmation sur les valeurs AFFICHÉES et renvoie une marge de sécurité.
 
 import { derive, rng, type Rng } from './rng.ts';
-import type { NamedError, TAColumn, TAFormat, TAQuestion, TASpec, TAStatement } from './types.ts';
+import type { NamedError, TACmp, TACond, TAColumn, TANum, TAQty, TASet, TAFormat, TAQuestion, TASpec, TAStatement } from './types.ts';
 
-export const TA_VERSION = 1;
+const V1 = 1;
 
 // ---------------------------------------------------------------------------
 // Contextes (économie, santé, éducation, environnement, sciences, opérations)
@@ -174,7 +176,7 @@ const LEVELS: Record<number, { rows: [number, number]; families: Family[] }> = {
 };
 type Family = 'rank' | 'median' | 'half' | 'count1' | 'count2' | 'pct' | 'argmax' | 'imply' | 'share';
 
-const FORMAT_TEXT: Record<TAFormat, { labels: [string, string]; instructions: string }> = {
+export const FORMAT_TEXT: Record<TAFormat, { labels: [string, string]; instructions: string }> = {
   'yes-no': {
     labels: ['Yes', 'No'],
     instructions: 'For each of the following statements, select Yes if the statement is supported by the information in the table. Otherwise, select No.',
@@ -207,7 +209,7 @@ function columnValues(rows: number[][], col: number): number[] {
   return rows.map((r) => r[col]!);
 }
 
-function median(values: number[]): number {
+export function median(values: number[]): number {
   const s = [...values].sort((a, b) => a - b);
   const m = Math.floor(s.length / 2);
   return s.length % 2 ? s[m]! : (s[m - 1]! + s[m]!) / 2;
@@ -291,12 +293,137 @@ export function solveTA(q: Pick<TAQuestion, 'rows' | 'columns'>, spec: TASpec): 
       const share = (vals[spec.row]! / total) * 100;
       return { truth: share > spec.pct, margin: Math.abs(share - spec.pct) };
     }
+    case 'compare':
+    case 'same-row':
+    case 'every':
+      return solveExpr(q, spec);
+  }
+}
+
+// --- v2 : évaluation pas à pas d'une expression ---------------------------------------------------
+
+/** Égalité, division par zéro ou sélection vide : la question est rejetée, jamais tranchée au hasard. */
+class Ambiguous extends Error {}
+
+/** Valeur et plus petit écart qui se voit sans ambiguïté sur les données affichées. */
+interface Num {
+  v: number;
+  tol: number;
+}
+const compare = (a: number, cmp: TACmp, b: number) => (cmp === '>' ? a > b : cmp === '<' ? a < b : cmp === '>=' ? a >= b : a <= b);
+const isPct = (c: TAColumn) => c.label.includes('%');
+
+function solveExpr(q: Pick<TAQuestion, 'rows' | 'columns'>, spec: Extract<TASpec, { op: 'compare' | 'same-row' | 'every' }>): Verdict {
+  let margin = Infinity;
+  const seen = (gap: number, tol: number) => {
+    margin = Math.min(margin, gap / tol);
+  };
+  const qty = (row: number, x: TAQty): Num => {
+    const at = (c: number) => q.rows[row]![c]!;
+    const near = (v: number) => ({ v, tol: Math.max(Math.abs(v) * 0.015, 1e-9) });
+    switch (x.q) {
+      case 'col':
+        return { v: at(x.col), tol: unit(q.columns[x.col]!.decimals) };
+      case 'diff':
+        return { v: at(x.to) - at(x.from), tol: unit(q.columns[x.to]!.decimals) };
+      case 'change':
+        if (at(x.from) === 0) throw new Ambiguous('base nulle');
+        return { v: ((at(x.to) - at(x.from)) / at(x.from)) * 100, tol: 1 };
+      case 'ratio':
+        if (at(x.den) === 0) throw new Ambiguous('division par zéro');
+        return near(at(x.num) / at(x.den));
+      case 'part':
+        return near((at(x.base) * at(x.pct)) / 100);
+    }
+  };
+  const holds = (row: number, c: TACond) => {
+    const n = qty(row, c.q);
+    const exact = c.q.q === 'col' && q.columns[c.q.col]!.exact === true;
+    if (!(exact && n.v === c.t)) seen(Math.abs(n.v - c.t), n.tol);
+    return compare(n.v, c.cmp, c.t);
+  };
+  const pick = (s: TASet): number[] => {
+    let rows = s.rows ?? q.rows.map((_, i) => i);
+    if (s.conds) rows = rows.filter((i) => s.conds!.map((c) => holds(i, c)).every(Boolean));
+    if (s.top) {
+      const { q: x, k, dir } = s.top;
+      if (rows.length < k) throw new Ambiguous('sélection trop petite');
+      const order = rows.map((i) => ({ i, ...qty(i, x) })).sort((a, b) => (dir === 'high' ? b.v - a.v : a.v - b.v));
+      if (order.length > k) {
+        const gap = Math.abs(order[k - 1]!.v - order[k]!.v);
+        if (gap === 0) throw new Ambiguous('égalité à la frontière du rang');
+        seen(gap, Math.max(order[k - 1]!.tol, order[k]!.tol));
+      }
+      rows = order.slice(0, k).map((o) => o.i);
+    }
+    return rows;
+  };
+  const num = (x: TANum): Num => {
+    switch (x.n) {
+      case 'const':
+        return { v: x.v, tol: 0 };
+      case 'count':
+        return { v: pick(x.set).length, tol: 0 };
+      case 'agg': {
+        const vs = pick(x.set).map((i) => qty(i, x.q));
+        if (!vs.length) throw new Ambiguous('ensemble vide');
+        const sum = vs.reduce((s, y) => s + y.v, 0);
+        const v = x.fn === 'sum' ? sum : x.fn === 'mean' ? sum / vs.length : median(vs.map((y) => y.v));
+        // Une seule valeur lue : l'unité affichée suffit. Un calcul : 1,5 % d'écart (0,5 point pour une colonne en %).
+        const read = vs.length === 1 && x.q.q === 'col';
+        const pctCol = x.q.q === 'col' && isPct(q.columns[x.q.col]!);
+        return { v, tol: x.q.q === 'change' ? 1 : pctCol && !read ? 0.5 : read ? vs[0]!.tol : Math.max(vs[0]!.tol, Math.abs(v) * 0.015) };
+      }
+      case 'quot': {
+        const a = num(x.a).v;
+        const b = num(x.b).v;
+        if (b === 0) throw new Ambiguous('division par zéro');
+        return x.pct ? { v: (a / b) * 100, tol: 1 } : { v: a / b, tol: Math.abs(a / b) * 0.015 };
+      }
+      case 'growth': {
+        const a = num(x.a).v;
+        if (a === 0) throw new Ambiguous('base nulle');
+        return { v: ((num(x.b).v - a) / a) * 100, tol: 1 };
+      }
+      case 'grow-again': {
+        const a = num(x.a).v;
+        const b = num(x.b).v;
+        if (a === 0) throw new Ambiguous('base nulle');
+        return { v: (b * b) / a, tol: ((b * b) / a) * 0.015 };
+      }
+    }
+  };
+  try {
+    switch (spec.op) {
+      case 'compare': {
+        const a = num(spec.left);
+        const b = num(spec.right);
+        const tol = Math.max(a.tol, b.tol);
+        if (tol > 0) seen(Math.abs(a.v - b.v), tol);
+        return { truth: compare(a.v, spec.cmp, b.v), margin };
+      }
+      case 'same-row': {
+        const a = pick(spec.a);
+        const b = pick(spec.b);
+        if (a.length !== 1 || b.length !== 1) return { truth: false, margin: 0, invalid: 'une seule ligne attendue' };
+        return { truth: a[0] === b[0], margin };
+      }
+      case 'every': {
+        const rows = pick(spec.set);
+        if (rows.length < 2) return { truth: true, margin: 0, invalid: 'affirmation vide (moins de 2 lignes concernées)' };
+        return { truth: rows.map((i) => holds(i, spec.cond)).every(Boolean), margin };
+      }
+    }
+  } catch (e) {
+    if (e instanceof Ambiguous) return { truth: false, margin: 0, invalid: e.message };
+    throw e;
   }
 }
 
 /** Marge minimale exigée : 1 unité affichée ; 1 point de pourcentage pour une variation ou une part. */
 export function requiredMargin(spec: TASpec): number {
-  return spec.op === 'pct-change-gt' || spec.op === 'share-gt' ? 1 : 1;
+  // v2 : la tolérance est déjà dans la marge ; 1e-9 absorbe l'arrondi binaire (0,3 − 0,2 ≠ 0,1).
+  return spec.op === 'compare' || spec.op === 'same-row' || spec.op === 'every' ? 1 - 1e-9 : 1;
 }
 
 export interface Check {
@@ -565,10 +692,10 @@ export function generateTAOnce(level: number, seed: number): TAQuestion | null {
   return validateTA(q).ok ? q : null;
 }
 
-export const taId = (level: number, seed: number) => `gen:ta:${TA_VERSION}:${level}:${seed}`;
+const taId = (level: number, seed: number) => `gen:ta:${V1}:${level}:${seed}`;
 
 /** Génère une question valide à partir d'une graine (essais dérivés si une contrainte échoue). */
-export function generateTA(level: number, seed: number, maxTries = 20): { q: TAQuestion; tries: number } | null {
+export function generateTAv1(level: number, seed: number, maxTries = 20): { q: TAQuestion; tries: number } | null {
   for (let k = 0; k < maxTries; k++) {
     const q = generateTAOnce(level, derive(seed, k));
     if (q) return { q, tries: k + 1 };

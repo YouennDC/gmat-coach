@@ -3,7 +3,7 @@
 import { generateGI, GI_SUPPORTED_VERSIONS, GI_VERSION } from './gi.ts';
 import { generateMSRSet, msrQuestion, MSR_SET_SIZE, MSR_VERSION, type MSRSet } from './msr.ts';
 import { freshSeed } from './rng.ts';
-import { generateTA, TA_VERSION } from './ta.ts';
+import { generateTA, TA_SUPPORTED_VERSIONS, TA_VERSION } from './ta2.ts';
 import type { GenModel, GenResponse, GenType, GeneratedQuestion } from './types.ts';
 
 export type { GenType, GeneratedQuestion, GenResponse } from './types.ts';
@@ -70,8 +70,8 @@ export function regenerate(ref: string): GeneratedQuestion {
   const g = parseGenRef(ref);
   if (!g) throw new Error(`Identifiant de question générée invalide : ${ref}`);
   const current = VERSION[g.model];
-  // GI : les versions 1 et 2 restent rejouables à l'identique.
-  const supported = g.model === 'gi' ? GI_SUPPORTED_VERSIONS : [current];
+  // Les anciennes versions de TA et de GI restent rejouables à l'identique.
+  const supported = g.model === 'gi' ? GI_SUPPORTED_VERSIONS : g.model === 'ta' ? TA_SUPPORTED_VERSIONS : [current];
   if (!supported.includes(g.version)) throw new Error(`Question générée par une version antérieure du modèle (${g.version} ≠ ${current}).`);
   if (g.type === 'MSR') {
     const key = `${g.level}:${g.seed}`;
@@ -82,7 +82,7 @@ export function regenerate(ref: string): GeneratedQuestion {
     }
     return msrQuestion(lastSet.set, g.index!);
   }
-  const out = g.type === 'TA' ? generateTA(g.level, g.seed, 1) : generateGI(g.level, g.seed, 1, g.version);
+  const out = g.type === 'TA' ? generateTA(g.level, g.seed, 1, g.version) : generateGI(g.level, g.seed, 1, g.version);
   if (!out) throw new Error(`Question non rejouable : ${ref}`);
   return out.q;
 }
@@ -96,6 +96,13 @@ export function generatedSplit(types: GenType[], count: number): { sets: number;
   return { sets, singles, total: singles + sets * MSR_SET_SIZE };
 }
 
+/** Ce qui donne l'impression de déjà-vu : le scénario et les familles de questions. */
+function tagsOf(q: GeneratedQuestion): string[] {
+  if (q.kind === 'TA') return [q.context, ...q.statements.map((s) => s.family ?? s.spec.op)];
+  if (q.kind === 'GI') return [q.context, q.chart.type];
+  return [q.context];
+}
+
 /**
  * Identifiants d'une séance générée : `count` questions, types en alternance. Avec MSR, des ensembles
  * de 3 questions (environ une part égale, au moins un ensemble) répartis entre les autres questions ;
@@ -104,7 +111,21 @@ export function generatedSplit(types: GenType[], count: number): { sets: number;
 export function composeGenerated(types: GenType[], count: number, levelOf: (t: GenType) => number, seed: () => number = freshSeed): string[] {
   const others = types.filter((t) => t !== 'MSR');
   const { sets, singles } = generatedSplit(types, count);
-  const one = Array.from({ length: singles }, (_, i) => generate(others[i % others.length]!, levelOf(others[i % others.length]!), seed()).id);
+  // Rotation : une question ne reprend ni le scénario ni les familles des deux précédentes du même type.
+  const recent = new Map<GenType, string[][]>();
+  const one = Array.from({ length: singles }, (_, i) => {
+    const type = others[i % others.length]!;
+    const last = (recent.get(type) ?? []).slice(-2).flat();
+    let best: { id: string; tags: string[]; seen: number } | null = null;
+    for (let k = 0; k < 8 && best?.seen !== 0; k++) {
+      const q = generate(type, levelOf(type), seed());
+      const tags = tagsOf(q);
+      const seen = tags.filter((t) => last.includes(t)).length;
+      if (!best || seen < best.seen) best = { id: q.id, tags, seen };
+    }
+    recent.set(type, [...(recent.get(type) ?? []), best!.tags]);
+    return best!.id;
+  });
   const groups = Array.from({ length: sets }, () => generateMSRRefs(levelOf('MSR'), seed()));
   // Ensembles répartis régulièrement entre les questions seules.
   const out: string[] = [];

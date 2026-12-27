@@ -7,7 +7,8 @@ import { checkMSRSet } from '../src/gen/msr-check';
 import { refLabel } from '../src/domain/books';
 import { targetFor } from '../src/domain/session';
 import { rng } from '../src/gen/rng';
-import { generateTA, requiredMargin, solveTA, validateTA } from '../src/gen/ta';
+import { requiredMargin, solveTA, validateTA } from '../src/gen/ta';
+import { generateTA, TA2_LEVELS, ta2Diagnostics } from '../src/gen/ta2';
 import { NAMED_ERRORS, type Chart, type GIQuestion, type TAQuestion } from '../src/gen/types';
 import { doneMap } from '../src/db/db';
 import { pending, syncLog } from '../src/domain/log';
@@ -57,7 +58,7 @@ describe('Table Analysis — 10 000 instances', () => {
     for (const q of all) {
       expect(validateTA(q).ok, `${q.id} : ${validateTA(q).problems.join(' ; ')}`).toBe(true);
       expect(q.rows.length).toBeGreaterThanOrEqual(6);
-      expect(q.rows.length).toBeLessThanOrEqual(25);
+      expect(q.rows.length).toBeLessThanOrEqual(15);
       for (const s of q.statements) {
         const v = solveTA(q, s.spec);
         expect(v.invalid).toBeUndefined();
@@ -83,14 +84,65 @@ describe('Table Analysis — 10 000 instances', () => {
     for (const q of all) expect(new Set(q.statements.map((s) => s.text)).size).toBe(3);
   });
 
-  it('toutes les familles et les trois formats (dont Consistent / Inconsistent) sont représentés', () => {
-    const ops = new Set(all.flatMap((q) => q.statements.map((s) => s.spec.op)));
-    expect([...ops].sort()).toEqual(['all-imply', 'argmax-is-argmin', 'count-at-least', 'median-gt', 'more-than-half', 'pct-change-gt', 'rank-top', 'share-gt']);
-    const formats = new Set(all.map((q) => q.format));
-    expect(formats).toEqual(new Set(['yes-no', 'true-false', 'consistent']));
+  it('chaque niveau : au moins 5 familles, toutes utilisées, de plus en plus d’opérations', () => {
+    let steps = 0;
+    for (let L = 1; L <= 5; L++) {
+      const { families, steps: s } = TA2_LEVELS[L]!;
+      expect(families.length).toBeGreaterThanOrEqual(5);
+      expect(s).toBeGreaterThanOrEqual(steps);
+      steps = s;
+      const qs = all.filter((q) => q.level === L);
+      const own = (q: TAQuestion) => q.statements.filter((x) => (families as string[]).includes(x.family!)).length;
+      // La troisième vient du niveau précédent (rarement deux, si le tableau ne permet pas mieux).
+      expect(qs.filter((q) => own(q) >= (L === 1 ? 3 : 2)).length / qs.length, `niveau ${L}`).toBeGreaterThan(0.97);
+      for (const f of families) expect(qs.filter((q) => q.statements.some((x) => x.family === f)).length, `niveau ${L}, ${f}`).toBeGreaterThan(PER_LEVEL / 10);
+      for (const q of qs) expect(new Set(q.statements.map((x) => x.family)).size).toBe(3);
+    }
+    expect(steps).toBe(4);
+    expect(new Set(all.map((q) => q.format))).toEqual(new Set(['yes-no', 'true-false', 'consistent']));
     expect(all.filter((q) => q.level <= 3).every((q) => q.format !== 'consistent')).toBe(true);
-    const contexts = new Set(all.map((q) => q.context));
-    expect(contexts.size).toBeGreaterThanOrEqual(8); // économie, santé, éducation, environnement, sciences…
+    expect(new Set(all.map((q) => q.context)).size).toBe(12);
+  });
+
+  it('aucune famille ne se devine : 35 à 70 % de vrai ; l’erreur visée fait échouer dans plus de 80 % des cas', () => {
+    const st = all.flatMap((q) => q.statements);
+    for (const f of new Set(st.map((s) => s.family))) {
+      const mine = st.filter((s) => s.family === f);
+      const t = mine.filter((s) => s.answer).length / mine.length;
+      expect(t, f).toBeGreaterThan(0.35);
+      expect(t, f).toBeLessThan(0.7);
+    }
+    expect(st.filter((s) => s.trapFlips).length / st.length).toBeGreaterThan(0.8);
+  });
+
+  it('la réponse du générateur n’est jamais contredite par le résolveur', () => {
+    ta2Diagnostics();
+    for (let i = 0; i < 1000; i++) generateTA(1 + (i % 5), i * 7);
+    expect(Object.keys(ta2Diagnostics()).filter((k) => k.includes('CONTREDITE'))).toEqual([]);
+  });
+
+  it('version 1 : contenu figé (empreinte calculée avec le code d’avant la v2) et rejouable', () => {
+    const h = createHash('sha256');
+    for (let i = 1; i <= 500; i++) {
+      const q = generateTA(1 + (i % 5), seedOf(1 + (i % 5), i), 20, 1)!.q;
+      h.update(JSON.stringify(q));
+      if (i % 50 === 0) expect(regenerate(q.id)).toEqual(q);
+    }
+    expect(h.digest('hex').slice(0, 16)).toBe('97066f9c380e364a');
+  });
+
+  it('séance générée : ni scénario ni famille repris de la question TA précédente (sauf rare exception)', () => {
+    let repeats = 0;
+    let pairs = 0;
+    for (let k = 0; k < 60; k++) {
+      const r = rng(k);
+      const qs = composeGenerated(['TA'], 6, () => 1 + (k % 5), () => r.int(0, 2 ** 31)).map((id) => regenerate(id) as TAQuestion);
+      for (let i = 1; i < qs.length; i++) {
+        pairs++;
+        if (qs[i]!.context === qs[i - 1]!.context) repeats++;
+      }
+    }
+    expect(repeats / pairs).toBeLessThan(0.05);
   });
 
   it('rapide : moins de 5 ms par question en moyenne', () => {
@@ -351,7 +403,7 @@ describe('correction et identifiants', () => {
   it('identifiant « gen:<modèle>:<version>:<niveau>:<graine> »', () => {
     const q = generateTA(4, 2026)!.q;
     expect(isGenRef(q.id)).toBe(true);
-    expect(parseGenRef(q.id)).toMatchObject({ model: 'ta', type: 'TA', version: 1, level: 4 });
+    expect(parseGenRef(q.id)).toMatchObject({ model: 'ta', type: 'TA', version: 2, level: 4 });
     expect(parseGenRef('og:620')).toBeNull();
     expect(() => regenerate('gen:ta:99:1:1')).toThrow(/version antérieure/);
   });

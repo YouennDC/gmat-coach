@@ -5,7 +5,7 @@ import { enrich } from '../src/gen/drill-explain';
 import { answerText, expectedText, questionText } from '../src/gen/describe';
 import { generateMSRSet, msrQuestion } from '../src/gen/msr';
 import { generateGI } from '../src/gen/gi';
-import { generateTA } from '../src/gen/ta';
+import { generateTA } from '../src/gen/ta2';
 import {
   SERIES_LENGTH,
   SPRINT_MS,
