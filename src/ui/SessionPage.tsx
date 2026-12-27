@@ -420,6 +420,8 @@ interface QInfo {
 function Player(props: { rec: SessionRecord; settings: Settings; catalog: CatalogQ[]; onQuit: () => void; onFinish: (r: SessionRecord) => void }) {
   const { settings } = props;
   const [rec, setRec] = useState(props.rec);
+  /** Dernier état enregistré : lu par les gestionnaires créés une seule fois (arrière-plan), qui garderaient sinon le `rec` d'ouverture. */
+  const recRef = useRef(props.rec);
   const [info, setInfo] = useState<QInfo[] | null>(null);
   const [sel, setSel] = useState<AnswerKey | null>(null);
   const [tpa, setTpa] = useState<{ col1: boolean | null; col2: boolean | null }>({ col1: null, col2: null });
@@ -467,13 +469,18 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
       }
     })();
     const t = setInterval(() => force((x) => x + 1), 250);
+    // Chrono déjà arrêté (correction affichée) : rien à enregistrer ni à relancer.
+    let stopped: typeof clock.current | null = null;
     const onVis = () => {
       if (document.visibilityState === 'hidden') {
+        if (clock.current.since === null) return;
         clock.current.acc = elapsed();
         clock.current.since = null;
+        stopped = clock.current;
         void persist({ currentSeconds: clock.current.acc });
-      } else if (clock.current.since === null) {
-        clock.current.since = performance.now();
+      } else {
+        if (stopped === clock.current) clock.current.since = performance.now();
+        stopped = null;
       }
     };
     document.addEventListener('visibilitychange', onVis);
@@ -484,7 +491,8 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
   }, []);
 
   const persist = async (patch: Partial<SessionRecord>) => {
-    const next = { ...rec, ...patch, updatedAt: new Date().toISOString() };
+    const next = { ...recRef.current, ...patch, updatedAt: new Date().toISOString() };
+    recRef.current = next;
     setRec(next);
     await saveSession(await db(), next);
     return next;
@@ -680,6 +688,7 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
       },
       updatedAt: new Date().toISOString(),
     };
+    recRef.current = done; // un passage en arrière-plan pendant la suite ne rouvre pas la séance
     await saveSession(d, done);
     // Séance générée du plan (vendredi) : l'élément du plan est fait.
     if (base.planSessionId && base.refs.every(isGenRef)) {
@@ -693,7 +702,8 @@ function Player(props: { rec: SessionRecord; settings: Settings; catalog: Catalo
   };
 
   const quit = async () => {
-    await persist({ currentSeconds: elapsed(), state: 'paused' });
+    // Pause pendant la correction : la question suivante n'a pas commencé.
+    await persist({ currentSeconds: feedback ? 0 : elapsed(), state: 'paused' });
     props.onQuit();
   };
 

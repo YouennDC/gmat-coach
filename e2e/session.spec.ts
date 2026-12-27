@@ -87,6 +87,48 @@ test('séance « CR OG 620–634 » chronométrée, corrigée en fin de séance'
   await expect(page.locator('[data-item="S1-CR-OG-620-634"]')).toContainText('15/15 faites');
 });
 
+/** Passage en arrière-plan (ouvrir le PDF) puis retour. */
+async function leaveAndReturn(page: Page) {
+  for (const state of ['hidden', 'visible'])
+    await page.evaluate((v) => {
+      Object.defineProperty(document, 'visibilityState', { value: v, configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, state);
+  await page.waitForTimeout(400); // laisse l'enregistrement et l'affichage se faire
+}
+
+for (const mode of ['end', 'immediate'] as const)
+  test(`quitter l’appli pendant la séance ne la fait pas revenir en arrière (correction ${mode})`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.clock.setFixedTime(at('2026-11-28T09:00:00+01:00'));
+    await importPack(page, FAKE);
+    await startRange(page, '620-623', mode);
+    for (let i = 0; i < 4; i++) {
+      const label = `OG ${620 + i}`;
+      await expect(page.getByTestId('q-ref')).toHaveText(label);
+      await leaveAndReturn(page);
+      await expect(page.getByTestId('q-ref')).toHaveText(label);
+      await answer(page, keyOf(FAKE, label));
+      if (mode === 'immediate') {
+        await expect(page.getByTestId('feedback')).toBeVisible();
+        await leaveAndReturn(page); // pendant la correction, dès la première question
+        expect(errors).toEqual([]);
+        await expect(page.getByTestId('q-ref')).toHaveText(label);
+        await page.getByRole('button', { name: i < 3 ? 'Suivante' : /Suivante|Terminer|résultat/i }).tap();
+      }
+      if (i === 1) {
+        // L'état enregistré est lui aussi le bon : un rechargement reprend à la 3e question.
+        await expect(page.getByTestId('q-ref')).toHaveText('OG 622');
+        await leaveAndReturn(page);
+        await page.reload();
+      }
+    }
+    await expect(page.getByTestId('score')).toHaveText('4 / 4');
+    await expect(page.getByTestId('detail').locator('tbody tr')).toHaveCount(4);
+    expect(errors).toEqual([]);
+  });
+
 test('démarrer depuis Aujourd’hui, recharger, mettre en pause, reprendre au même endroit', async ({ page }) => {
   await page.clock.setFixedTime(at('2026-11-28T09:00:00+01:00'));
   await importPack(page, FAKE);
