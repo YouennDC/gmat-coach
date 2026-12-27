@@ -271,7 +271,7 @@ export function SettingsPanel() {
         propre règle (3 bonnes réponses dans le temps → +1, une erreur → −1).
       </p>
       <div class="grid-4">
-        {(['TA', 'GI', 'MSR', 'DS'] as QType[]).map((k) =>
+        {(['TA', 'GI', 'MSR', 'DS', 'TPA'] as QType[]).map((k) =>
           num(`${TYPES[k].label} (générateur)`, s.genLevels[k] ?? 1, (v) => ({ ...s, genLevels: { ...s.genLevels, [k]: v } }), { min: 1, max: 5, int: true, testid: `gen-level-${k}` }),
         )}
         {DRILL_MODULES.map((m) =>

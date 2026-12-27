@@ -1366,6 +1366,36 @@ h2.inline {
   content: '(' counter(ds) ')';
   font-weight: 600;
 }
+.tpa-table {
+  table-layout: fixed;
+  width: 100%;
+  border-collapse: collapse;
+}
+.tpa-table th,
+.tpa-table td {
+  padding: 0.35rem;
+  border-bottom: 1px solid var(--border);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.tpa-table thead th {
+  font-size: 0.85rem;
+  vertical-align: bottom;
+}
+.tpa-table th:last-child {
+  text-align: left;
+}
+.ans.tpa-cell {
+  min-width: var(--tap);
+  min-height: var(--tap);
+  padding: 0;
+}
+.ans.tpa-cell.st-ok {
+  border: 2px solid var(--ok);
+}
+.ans.tpa-cell.st-ko {
+  border: 2px solid var(--ko);
+}
 .msr-options {
   display: grid;
   gap: 8px;

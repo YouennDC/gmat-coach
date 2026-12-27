@@ -18,6 +18,8 @@ export function trapsOf(q: GeneratedQuestion): Set<NamedError> {
     for (const b of q.blanks) for (const e of b.errors) if (e) s.add(e);
   } else if (q.kind === 'DS') {
     for (const e of q.errors) if (e) s.add(e);
+  } else if (q.kind === 'TPA') {
+    for (const e of q.errors.flat()) if (e) s.add(e);
   } else {
     for (const e of q.item.errors) if (e) s.add(e);
     for (const st of q.item.statements) s.add(st.trap);
@@ -46,6 +48,11 @@ export function chosenErrors(q: GeneratedQuestion, r: GenResponse | undefined | 
     const a = r.answers[0];
     if (typeof a === 'number' && q.errors[a]) out.push(q.errors[a]!);
   }
+  if (q.kind === 'TPA' && r.kind === 'TPA')
+    q.errors.forEach((errs, i) => {
+      const a = r.answers[i];
+      if (typeof a === 'number' && errs[a]) out.push(errs[a]!);
+    });
   return [...new Set(out)];
 }
 

@@ -1,6 +1,6 @@
 import type { ComponentChildren } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { NAMED_ERRORS, type DSQuestion, type GIQuestion, type GenResponse, type GeneratedQuestion, type MSRQuestion, type MSRTab, type TAQuestion } from '../gen/types';
+import { NAMED_ERRORS, type DSQuestion, type GIQuestion, type GenResponse, type GeneratedQuestion, type MSRQuestion, type MSRTab, type TAQuestion, type TPAQuestion } from '../gen/types';
 import { fmt, taLabels } from '../gen/ta';
 import { msrLabels } from '../gen/msr';
 import { ChartSvg } from './ChartSvg';
@@ -16,6 +16,7 @@ export function GenView(props: { q: GeneratedQuestion; response: GenResponse | n
   const q = props.q;
   if (q.kind === 'TA') return <TAView {...props} q={q} />;
   if (q.kind === 'GI') return <GIView {...props} q={q} />;
+  if (q.kind === 'TPA') return <TPAView {...props} q={q} />;
   if (q.kind === 'DS') return <DSView {...props} q={q} />;
   return <MSRView {...props} q={q} />;
 }
@@ -378,6 +379,73 @@ function DSView({ q, response, onChange, feedback }: { q: DSQuestion; response: 
           {q.explanation.map((x) => (
             <p key={x}>{x}</p>
           ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Two-Part Analysis : une option par colonne
+// ---------------------------------------------------------------------------
+
+function TPAView({ q, response, onChange, feedback }: { q: TPAQuestion; response: GenResponse | null; onChange: Update; feedback: boolean }) {
+  const answers = response?.kind === 'TPA' ? response.answers : [null, null];
+  const set = (col: number, k: number) =>
+    onChange((prev) => {
+      const next = prev?.kind === 'TPA' ? [...prev.answers] : [null, null];
+      next[col] = k;
+      return { kind: 'TPA', answers: next };
+    });
+  return (
+    <div class="gen" data-testid="gen-tpa" data-gen-id={q.id}>
+      <p data-testid="tpa-stem">{q.stem}</p>
+      <p>{q.ask}</p>
+      <table class="tpa-table">
+        <thead>
+          <tr>
+            {q.columns.map((c) => (
+              <th key={c} scope="col">
+                {c}
+              </th>
+            ))}
+            <th scope="col">Options</th>
+          </tr>
+        </thead>
+        <tbody>
+          {q.options.map((o, k) => (
+            <tr key={o}>
+              {q.columns.map((c, col) => {
+                const on = answers[col] === k;
+                const state = feedback ? (q.answers[col] === k ? 'st-ok' : on ? 'st-ko' : '') : '';
+                return (
+                  <td key={c}>
+                    <button role="radio" aria-checked={on} aria-label={`${c}: ${o}`} disabled={feedback} class={`ans tpa-cell ${on ? 'on' : ''} ${state}`} onClick={() => set(col, k)}>
+                      {on ? '●' : '○'}
+                    </button>
+                  </td>
+                );
+              })}
+              <th scope="row">{o}</th>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {feedback && (
+        <div class="small" data-testid="gen-feedback">
+          {q.columns.map((c, col) => {
+            const a = answers[col];
+            const e = typeof a === 'number' ? q.errors[col]![a] : null;
+            return (
+              <p key={c}>
+                <strong>
+                  {c}: {a === q.answers[col] ? 'Correct' : `Incorrect — answer: ${q.options[q.answers[col]!]}`}
+                </strong>
+                .{e && <span class="muted"> Your choice: {NAMED_ERRORS[e]}</span>}
+              </p>
+            );
+          })}
+          <p>{q.explanation}</p>
         </div>
       )}
     </div>

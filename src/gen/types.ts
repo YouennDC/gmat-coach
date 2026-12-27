@@ -1,8 +1,8 @@
 // Questions générées par le code (V2.1). Contenu en anglais (questions, options, explications).
 // Une question générée n'est jamais stockée : on la régénère depuis son identifiant.
 
-export type GenModel = 'ta' | 'gi' | 'msr' | 'ds';
-export type GenType = 'TA' | 'GI' | 'MSR' | 'DS';
+export type GenModel = 'ta' | 'gi' | 'msr' | 'ds' | 'tpa';
+export type GenType = 'TA' | 'GI' | 'MSR' | 'DS' | 'TPA';
 
 /** Erreurs nommées : chaque distracteur (ou piège d'affirmation) correspond à l'une d'elles. */
 export const NAMED_ERRORS = {
@@ -61,6 +61,22 @@ export const NAMED_ERRORS = {
   'ds-not-combined': 'Did not combine the statements: together they leave only one answer.',
   'ds-redundant': 'Both statements give the same information, so together they add nothing.',
   'ds-together-assumed': 'Assumed that two statements are always enough: together, they still allow different answers.',
+  // Two-Part Analysis
+  'tpa-swapped': 'This is the answer to the other column.',
+  'tpa-one-check': 'This value has no partner in the list that satisfies all of the information.',
+  'tpa-reverse-percent': 'Reversed a percent change by applying the same percent in the other direction, instead of dividing.',
+  'tpa-added-percents': 'Added or subtracted successive percents instead of applying them one after the other.',
+  'tpa-wrong-base': 'Applied the percent to the wrong amount.',
+  'tpa-stopped-early': 'Stopped one step before the end.',
+  'tpa-change-ignored': 'Used the old price instead of the new one.',
+  'tpa-fixed-ignored': 'Left out the fixed costs, or counted them twice.',
+  'tpa-unit-cost-ignored': 'Divided by the price (or by the cost) instead of the difference between the two.',
+  'tpa-head-start': 'Did not take into account that one of them started earlier.',
+  'tpa-equal-split': 'Split the total equally although the two rates are different.',
+  'tpa-product': 'Multiplied or added the intervals instead of using their least common multiple.',
+  'tpa-wrong-extreme': 'Did not push the situation to its limit: this is not the least or greatest possible value.',
+  'tpa-clue-missed': 'Overlooked one of the statements about the order.',
+  'tpa-expression': 'Translated one step incorrectly: test the expression with simple numbers.',
   'overlooked-invariance': 'Every allowed value gives the same result, so it can be determined.',
 } as const;
 export type NamedError = keyof typeof NAMED_ERRORS;
@@ -329,11 +345,35 @@ export interface DSQuestion {
   explanation: string[];
 }
 
-export type GeneratedQuestion = TAQuestion | GIQuestion | MSRQuestion | DSQuestion;
+// ---------------------------------------------------------------------------
+// Two-Part Analysis
+// ---------------------------------------------------------------------------
+
+export interface TPAQuestion {
+  kind: 'TPA';
+  id: string;
+  level: number;
+  seed: number;
+  context: string;
+  family: string;
+  stem: string;
+  /** Consigne : ce que demande chaque colonne. */
+  ask: string;
+  columns: [string, string];
+  /** Options communes aux deux colonnes. */
+  options: string[];
+  answers: [number, number];
+  /** Par colonne, erreur nommée de chaque option (null pour la bonne). */
+  errors: [Array<NamedError | null>, Array<NamedError | null>];
+  explanation: string;
+}
+
+export type GeneratedQuestion = TAQuestion | GIQuestion | MSRQuestion | DSQuestion | TPAQuestion;
 
 /** Réponse de l'utilisateur à une question générée (MSR : [option] ou une réponse par affirmation). */
 export type GenResponse =
   | { kind: 'TA'; answers: Array<boolean | null> }
   | { kind: 'GI'; answers: Array<number | null> }
   | { kind: 'MSR'; answers: Array<number | boolean | null> }
-  | { kind: 'DS'; answers: Array<number | null> };
+  | { kind: 'DS'; answers: Array<number | null> }
+  | { kind: 'TPA'; answers: Array<number | null> };

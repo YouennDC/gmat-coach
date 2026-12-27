@@ -7,6 +7,8 @@ import { checkItem, generateMSRSet, MSR_PLANS_V2, msrQuestion, type MSRSet } fro
 import { checkMSRSet } from '../src/gen/msr-check';
 import { DS_FAMILIES, DS_OPTIONS, generateDS } from '../src/gen/ds';
 import { checkDS } from '../src/gen/ds-check';
+import { generateTPA, TPA_FAMILIES } from '../src/gen/tpa';
+import { checkTPA, evalExpr } from '../src/gen/tpa-check';
 import { refLabel } from '../src/domain/books';
 import { targetFor } from '../src/domain/session';
 import { rng } from '../src/gen/rng';
@@ -810,5 +812,64 @@ describe('Data Sufficiency', () => {
     expect(refs).toHaveLength(10);
     const ctx = refs.map((r) => (regenerate(r) as { context: string }).context);
     expect(ctx.filter((c, i) => i > 0 && c === ctx[i - 1]).length).toBeLessThanOrEqual(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Two-Part Analysis
+// ---------------------------------------------------------------------------
+
+describe('Two-Part Analysis', () => {
+  const PER_LEVEL = 5000;
+  for (const L of [1, 2, 3, 4, 5]) {
+    it(`niveau ${L} : ${PER_LEVEL} questions valides, au moins 5 familles, résolveur d’accord`, () => {
+      const families = new Map<string, number>();
+      let ambiguous = 0;
+      for (let i = 0; i < PER_LEVEL; i++) {
+        const q = generateTPA(L, seedOf(L, i))!.q;
+        families.set(q.family, (families.get(q.family) ?? 0) + 1);
+        expect(new Set(q.options).size).toBe(q.options.length);
+        expect(q.options.length).toBe(q.family === 'order' ? 5 : 6);
+        expect(q.answers[0]).not.toBe(q.answers[1]);
+        for (const c of [0, 1] as const) q.errors[c].forEach((e, k) => (k === q.answers[c] ? expect(e).toBeNull() : expect(NAMED_ERRORS[e!]).toBeTruthy()));
+        expect(checkTPA(q)).toEqual({ ok: true, issue: '' });
+        expect(JSON.stringify(q)).not.toMatch(/undefined|NaN/);
+        if (i % 50 === 0) expect(regenerate(q.id)).toEqual(q);
+        // Sans le filtre : le seul rejet possible est une deuxième paire d'options qui convient (achats).
+        const raw = generateTPA(L, seedOf(L, i), 400, 1, false)!.q;
+        const c = checkTPA(raw);
+        if (!c.ok) {
+          expect(raw.family).toBe('budget');
+          expect(c.issue).toMatch(/^\d paires conviennent$/);
+          ambiguous++;
+        }
+      }
+      expect(ambiguous / PER_LEVEL).toBeLessThan(0.1);
+      const planned = Object.entries(TPA_FAMILIES).filter(([, f]) => f.levels[0] <= L && L <= f.levels[1]).map(([k]) => k);
+      expect(planned.length).toBeGreaterThanOrEqual(5);
+      expect([...families.keys()].sort()).toEqual(planned.sort());
+      for (const n of families.values()) expect(n / PER_LEVEL).toBeLessThan(0.4);
+    }, 120_000);
+  }
+
+  it('le résolveur refuse toute autre paire et tout texte illisible', () => {
+    for (let i = 0; i < 300; i++) {
+      const q = generateTPA(1 + (i % 5), seedOf(2, i))!.q;
+      expect(checkTPA({ ...q, answers: [q.answers[1], q.answers[0]] }).ok).toBe(false);
+      expect(checkTPA({ ...q, answers: [(q.answers[0] + 1) % 5, q.answers[1]] }).ok).toBe(false);
+    }
+    expect(checkTPA({ ...generateTPA(2, 5)!.q, stem: 'Hello.' }).ok).toBe(false);
+    expect(evalExpr('m(p(1 + r/100) − d)', { m: 2, p: 50, r: 10, d: 5 })).toBeCloseTo(100);
+    expect(evalExpr('40w + 1.5w(h − 40)', { w: 10, h: 50 })).toBeCloseTo(550);
+  });
+
+  it('correction : les deux colonnes doivent être justes', () => {
+    const q = generateTPA(3, 4242)!.q;
+    const [a, b] = q.answers;
+    expect(gradeGenerated(q, { kind: 'TPA', answers: [a, b] })).toBe(true);
+    expect(gradeGenerated(q, { kind: 'TPA', answers: [a, a] })).toBe(false);
+    expect(partsRight(q, { kind: 'TPA', answers: [a, a] })).toBe(1);
+    expect(isComplete(q, { kind: 'TPA', answers: [a, null] })).toBe(false);
+    expect(parseGenRef(q.id)).toMatchObject({ model: 'tpa', type: 'TPA', level: 3 });
   });
 });

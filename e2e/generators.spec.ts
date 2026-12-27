@@ -43,6 +43,9 @@ async function answerGenerated(page: Page, wrong = false) {
         await items.nth(i).getByRole('radio', { name: ans ? yes : no, exact: true }).tap();
       }
     }
+  } else if (q.kind === 'TPA') {
+    const rows = view.locator('.tpa-table tbody tr');
+    for (const c of [0, 1]) await rows.nth(wrong && c === 0 ? (q.answers[0] + 1) % q.options.length : q.answers[c]!).getByRole('radio').nth(c).tap();
   } else if (q.kind === 'DS') {
     await view.locator('.msr-options').getByRole('radio').nth(wrong ? (q.answer + 1) % 5 : q.answer).tap();
   } else {
@@ -270,5 +273,26 @@ test('Data Sufficiency : au choix dans les générateurs, 5 options fixes, expli
   const id = await answerGenerated(page, true);
   expect(id).toMatch(/^gen:ds:1:1:/);
   await expect(page.getByTestId('gen-feedback')).toContainText('Statement (1):');
+  await expect(page.getByTestId('gen-feedback')).toContainText('Your choice:');
+});
+
+test('Two-Part Analysis : une option par colonne, pas de point partiel, sans débordement à 320 px', async ({ page }) => {
+  await page.clock.setFixedTime(at('2026-12-02T18:00:00+01:00'));
+  await importPack(page);
+  await page.goto('./#/seance');
+  const card = page.getByTestId('generators');
+  for (const n of [/Table Analysis/, /Graphics Interpretation/, /Multi-Source Reasoning/, /Two-Part Analysis/]) await card.getByRole('button', { name: n }).tap();
+  await card.getByRole('button', { name: '5 questions' }).tap();
+  await page.getByRole('button', { name: 'Correction immédiate' }).tap();
+  await card.getByTestId('start-generated').tap();
+  const view = page.getByTestId('gen-tpa');
+  // Une seule colonne remplie : pas encore de validation.
+  await view.locator('.tpa-table tbody tr').first().getByRole('radio').first().tap();
+  await expect(page.locator('.answer-bar').getByRole('button', { name: 'Valider' })).toBeDisabled();
+  await page.setViewportSize({ width: 320, height: 700 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  const id = await answerGenerated(page, true);
+  expect(id).toMatch(/^gen:tpa:1:1:/);
+  await expect(page.getByTestId('gen-feedback')).toContainText('Incorrect — answer:');
   await expect(page.getByTestId('gen-feedback')).toContainText('Your choice:');
 });

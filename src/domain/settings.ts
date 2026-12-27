@@ -162,7 +162,7 @@ export function defaultSettings(now: Date = new Date()): Settings {
     timeShare: { Quant: 1 / 3, Verbal: 1 / 3, DI: 1 / 3 },
     exportReminderDays: 3,
     schoolPriority: null,
-    genLevels: { TA: 1, GI: 1, MSR: 1, DS: 1 },
+    genLevels: { TA: 1, GI: 1, MSR: 1, DS: 1, TPA: 1 },
     genLevelLog: [],
     drill: { ...defaultProgress(), selected: [...DRILL_MODULES], mode: 'infinite', bestSprint: 0 },
     cardIntervals: [1, 3, 7, 14, 30],

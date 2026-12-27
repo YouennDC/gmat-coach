@@ -24,6 +24,7 @@ export function questionText(q: GeneratedQuestion | DrillQuestion): string {
     return [`${c.title} (${c.type}, ${c.yLabel}${c.unit ? `, ${c.unit}` : ''})`, data, ...q.blanks.map((b, i) => `${i + 1}. ${b.text.replace('{}', `[${b.options.join(' / ')}]`)}`)].join('\n');
   }
   if (q.kind === 'DS') return [q.stem, ...q.statements.map((s, i) => `(${i + 1}) ${s}`), ...q.options.map((o, k) => `${'ABCDE'[k]}. ${o}`)].join('\n');
+  if (q.kind === 'TPA') return [q.stem, q.ask, `${q.columns[0]} | ${q.columns[1]}`, ...q.options.map((o) => `- ${o}`)].join('\n');
   const tabs = q.tabs.map((t) => {
     const lines = [`[${t.title}]`, ...(t.meta ?? []), ...t.paragraphs];
     if (t.table) {
@@ -52,6 +53,7 @@ export function answerText(q: GeneratedQuestion, r: GenResponse | null): string 
     return r.answers.map((a, i) => `${i + 1}. ${a === null ? '—' : a ? y : n}`).join(' ; ');
   }
   if (q.kind === 'DS' && r.kind === 'DS') return typeof r.answers[0] === 'number' ? `${'ABCDE'[r.answers[0]]}. ${q.options[r.answers[0]]}` : '—';
+  if (q.kind === 'TPA' && r.kind === 'TPA') return q.columns.map((c, i) => `${c} : ${typeof r.answers[i] === 'number' ? q.options[r.answers[i]!] : '—'}`).join(' ; ');
   return '';
 }
 
@@ -62,6 +64,7 @@ export function expectedText(q: GeneratedQuestion | DrillQuestion): string {
     return q.statements.map((s, i) => `${i + 1}. ${s.answer ? y : n}`).join(' ; ');
   }
   if (q.kind === 'GI') return q.blanks.map((b, i) => `${i + 1}. ${b.options[b.answer]}`).join(' ; ');
+  if (q.kind === 'TPA') return q.columns.map((c, i) => `${c} : ${q.options[q.answers[i]!]}`).join(' ; ');
   if (q.kind === 'DS') return `${'ABCDE'[q.answer]}. ${q.options[q.answer]}`;
   const it = q.item;
   if (it.format === 'mc') return `${'ABCDE'[it.answer]}. ${it.options[it.answer]}`;

@@ -59,12 +59,12 @@ describe('réglages', () => {
     const s = await getSettings(await openCoachDb());
     // TA et GI (générés, Data Insights) : 2 min 15 comme les autres types DI.
     expect(s.targetSec).toEqual({ PS: 128, DS: 135, TPA: 135, RC: 117, CR: 117, TA: 135, GI: 135, MSR: 135 });
-    expect(s.genLevels).toEqual({ TA: 1, GI: 1, MSR: 1, DS: 1 });
+    expect(s.genLevels).toEqual({ TA: 1, GI: 1, MSR: 1, DS: 1, TPA: 1 });
     expect(s.msrReadBonusSec).toBe(60);
     // Réglages d'avant V2.1b : MSR complété par défaut, le reste conservé.
     const old = withDefaults({ targetSec: { TA: 150 }, genLevels: { TA: 3, GI: 2 } } as never);
     expect(old.targetSec.MSR).toBe(135);
-    expect(old.genLevels).toEqual({ TA: 3, GI: 2, MSR: 1, DS: 1 });
+    expect(old.genLevels).toEqual({ TA: 3, GI: 2, MSR: 1, DS: 1, TPA: 1 });
     expect(s.slowLogSec).toBe(180); // ligne au carnet au-delà de 3 min
     expect(s.format.sections.Quant).toMatchObject({ questions: 21, minutes: 45, calculator: false });
     expect(s.format.sections.DI.calculator).toBe(true);
@@ -151,7 +151,7 @@ describe('migrations et état du plan', () => {
     expect(await countQuestions(v8)).toBe(1297);
     expect((await getAttempts(v8)).map((a) => a.id)).toEqual(['a1']);
     const s = await getSettings(v8);
-    expect(s.genLevels).toEqual({ TA: 3, GI: 2, MSR: 1, DS: 1 }); // réglages d'avant : complétés
+    expect(s.genLevels).toEqual({ TA: 3, GI: 2, MSR: 1, DS: 1, TPA: 1 }); // réglages d'avant : complétés
     expect(s.drill.levels.calc).toBe(1);
     expect(s.drill.selected).toHaveLength(9);
   });

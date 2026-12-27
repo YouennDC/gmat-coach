@@ -6,7 +6,7 @@
 // Les marquages se fusionnent entre appareils (la modification la plus récente l'emporte ; « Retirer »
 // laisse une trace d'effacement).
 
-export type FlagKind = 'TA' | 'GI' | 'MSR' | 'DS' | 'DRILL';
+export type FlagKind = 'TA' | 'GI' | 'MSR' | 'DS' | 'TPA' | 'DRILL';
 
 export interface Flag {
   /** « flag:<tentative> », « flag:<réponse de l'entraîneur> » ou « flag:skip:<séance>:<rang> ». */
