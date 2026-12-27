@@ -13,9 +13,18 @@
 import { derive, rng, type Rng } from './rng.ts';
 import type { Chart, ChartType, GIBlank, GIQuestion, GISpec, NamedError } from './types.ts';
 
-/** v2 (4/12) : distracteur « units » rétabli. Les identifiants v1 restent rejouables à l'identique. */
-export const GI_VERSION = 2;
-export const GI_SUPPORTED_VERSIONS = [1, 2];
+/**
+ * v2 (4/12) : distracteur « units » rétabli.
+ * v3 (27/12) : la bonne option d'un menu « approximately » reste proche de la vraie valeur, les menus
+ * illisibles sont écartés et les points d'un nuage ne se superposent plus.
+ * Les identifiants v1 et v2 restent rejouables à l'identique.
+ */
+export const GI_VERSION = 3;
+export const GI_SUPPORTED_VERSIONS = [1, 2, 3];
+/** v3 : écart relatif maximal entre la bonne option et la vraie valeur. */
+export const MAX_OPTION_ERROR = 0.1;
+/** v3 : au-delà de cette incertitude de lecture (relative), la valeur ne se lit pas sur le graphique. */
+export const MAX_READ_ERROR = 0.5;
 const EPS = 1e-9;
 
 /** Compteur des causes de rejet (diagnostic et tests de qualité des modèles). */
@@ -190,6 +199,9 @@ export function uniqueAnswer(b: Pick<GIBlank, 'match' | 'values'>, v: GIVerdict)
 
 export function validateGI(q: GIQuestion): { ok: boolean; problems: string[] } {
   const problems: string[] = [];
+  const v3 = Number(q.id.split(':')[2]) >= 3;
+  const points = q.chart.points ?? [];
+  if (v3 && new Set(points.map(String)).size !== points.length) problems.push('points superposés');
   q.blanks.forEach((b, k) => {
     if (b.options.length < 3 || b.options.length > 5) problems.push(`menu ${k + 1} : 3 à 5 options attendues`);
     if (new Set(b.options).size !== b.options.length || new Set(b.values).size !== b.values.length) problems.push(`menu ${k + 1} : options en double`);
@@ -201,6 +213,9 @@ export function validateGI(q: GIQuestion): { ok: boolean; problems: string[] } {
     const u = uniqueAnswer(b, v);
     if (u === null) problems.push(`menu ${k + 1} : réponse non unique avec la tolérance de lecture`);
     else if (u !== b.answer) problems.push(`menu ${k + 1} : réponse ${b.answer} mais le résolveur trouve ${u}`);
+    if (v3 && b.match === 'closest' && Math.abs(b.values[b.answer]! - v.value) > MAX_OPTION_ERROR * v.value + EPS) {
+      problems.push(`menu ${k + 1} : bonne option trop éloignée de la vraie valeur`);
+    }
   });
   if (q.blanks[0].text === q.blanks[1].text) problems.push('deux menus identiques');
   return { ok: problems.length === 0, problems };
@@ -220,7 +235,7 @@ interface Cand {
  * v2 (correction du 4/12) : le distracteur « units » (lecture sans le × 1 000) n'est plus arrondi à
  * l'espacement des options — en v1 il tombait à 0 et disparaissait.
  */
-let modelVersion = 2;
+let modelVersion = GI_VERSION;
 
 /** 4 options triées : la bonne + 3 distracteurs (les erreurs nommées d'abord). */
 function finalize(correct: number, distractors: Cand[], fmt: (x: number) => string, max = 4) {
@@ -241,12 +256,16 @@ function finalize(correct: number, distractors: Cand[], fmt: (x: number) => stri
  * Menu « approximately / closest to » : l'espacement g des options (multiple de `unitStep`) est au moins
  * l'avance exigée ; un distracteur trop proche de la vraie valeur est écarté, puis complété par des
  * options plus éloignées (erreur « misread-scale »).
+ * v3 : g ne sert plus qu'à espacer les options. La valeur affichée est arrondie à part, au plus grand
+ * pas qui la laisse à moins de 5 % de la vraie valeur (`fineStep` au pire).
  */
-function closestBlank(text: string, spec: GISpec, chart: Chart, raw: Cand[], fmt: (x: number) => string, unitStep: number): GIBlank | null {
+function closestBlank(text: string, spec: GISpec, chart: Chart, raw: Cand[], fmt: (x: number) => string, unitStep: number, fineStep = unitStep): GIBlank | null {
   const truth = solveGI(chart, spec);
   if (truth.invalid) return reject(`${spec.op} : ${truth.invalid}`);
+  if (modelVersion >= 3 && truth.tol > MAX_READ_ERROR * truth.value) return reject(`${spec.op} : valeur trop petite pour être lue`);
   const floor = closestFloor(truth);
   const g = [1, 2, 4, 5, 10, 20, 50, 100].map((k) => k * unitStep).find((x) => x >= floor) ?? 100 * unitStep;
+  if (modelVersion >= 3) return closestBlankV3(text, spec, truth, floor, g, raw, fmt, unitStep, fineStep);
   const correct = Math.max(g, Math.round(truth.value / g) * g);
   const dBest = Math.abs(correct - truth.value);
   const far = (v: number) => Math.abs(v - truth.value) - dBest >= floor - EPS;
@@ -258,6 +277,38 @@ function closestBlank(text: string, spec: GISpec, chart: Chart, raw: Cand[], fmt
   const fills: Cand[] = [];
   for (let k = 1; k <= 6; k++) for (const sgn of [1, -1]) fills.push({ v: correct + sgn * k * g, err: 'misread-scale' });
   const f = finalize(correct, [...named, ...fills.filter((c) => c.v > 0 && far(c.v))], fmt);
+  if (!f) return reject(`${spec.op} : options insuffisantes`);
+  const b: GIBlank = { text, spec, match: 'closest', ...f, explanation: '' };
+  return uniqueAnswer(b, truth) === b.answer ? b : reject(`${spec.op} : réponse non unique`);
+}
+
+function closestBlankV3(text: string, spec: GISpec, truth: GIVerdict, floor: number, g: number, raw: Cand[], fmt: (x: number) => string, unitStep: number, fineStep: number): GIBlank | null {
+  // Arrondi décimal final : évite 2.3000000000000003 quand le pas est de 0,1.
+  const roundTo = (x: number, u: number) => Math.round(Math.round(x / u) * u * 1e6) / 1e6;
+  const steps = [...[10, 5, 1].map((k) => k * unitStep).filter((x) => x <= g), fineStep];
+  const u = steps.find((x) => Math.abs(roundTo(truth.value, x) - truth.value) <= 0.05 * truth.value) ?? fineStep;
+  const correct = roundTo(truth.value, u);
+  if (Math.abs(correct - truth.value) > MAX_OPTION_ERROR * truth.value) return reject(`${spec.op} : arrondi trop grossier`);
+  const dBest = Math.abs(correct - truth.value);
+  const far = (v: number) => Math.abs(v - truth.value) - dBest >= floor - EPS;
+  const kept: Cand[] = [];
+  // Une part du total ne peut pas atteindre 100 % : une telle option s'éliminerait sans calcul.
+  const max = spec.op === 'stack-share' || spec.op === 'pie-share' ? 100 : Infinity;
+  const add = (c: Cand) => {
+    // Deux mauvaises options presque égales se désigneraient l'une l'autre : au moins g/2 entre elles.
+    if (c.v > 0 && c.v < max && c.v !== correct && far(c.v) && kept.every((o) => Math.abs(o.v - c.v) >= g / 2 - EPS)) kept.push(c);
+  };
+  for (const c of raw) add({ v: c.err === 'units' ? Math.round(c.v * 100) / 100 : roundTo(c.v, u), err: c.err });
+  for (let k = 1; k <= 6; k++) for (const sgn of [1, -1]) add({ v: roundTo(correct + sgn * k * g, u), err: 'misread-scale' });
+  // Rang de la bonne option tiré au sort (graine tirée de la valeur : rejouable) : sinon elle serait
+  // presque toujours la deuxième. Le premier distracteur nommé (« units » s'il existe) est toujours gardé.
+  const first = kept.find((c) => c.err === 'units') ?? kept[0];
+  const rest = kept.filter((c) => c !== first);
+  const below = rest.filter((c) => c.v < correct);
+  const wanted = Math.max(0, rng(Math.round(truth.value * 1000) + text.length).int(0, 3) - (first && first.v < correct ? 1 : 0));
+  const low = below.slice(0, wanted);
+  const high = rest.filter((c) => c.v > correct).slice(0, 2 - Math.min(2, low.length));
+  const f = finalize(correct, [...(first ? [first] : []), ...low, ...high, ...rest], fmt);
   if (!f) return reject(`${spec.op} : options insuffisantes`);
   const b: GIBlank = { text, spec, match: 'closest', ...f, explanation: '' };
   return uniqueAnswer(b, truth) === b.answer ? b : reject(`${spec.op} : réponse non unique`);
@@ -341,6 +392,7 @@ function barChart(r: Rng, level: number) {
       ],
       pct,
       5,
+      1,
     ),
     t === null
       ? reject('count-above : aucun seuil net')
@@ -411,6 +463,7 @@ function stackedChart(r: Rng, level: number) {
       ],
       pct,
       5,
+      1,
     ),
   ];
   return pickTwo(r, chart, blanks);
@@ -441,8 +494,19 @@ function lineChart(r: Rng, level: number) {
   const chart: Chart = { type: 'line', title: ctx.title, categories: years, series, xLabel: 'Year', yLabel: cap(unit), yMin, yMax, yStep: step, unit, readTol: tol };
   const s = r.int(0, nSer - 1);
   const vs = series[s]!.values;
-  const c1 = r.int(0, n - 3);
-  const c2 = r.int(c1 + 2, n - 1);
+  let c1 = r.int(0, n - 3);
+  let c2 = r.int(c1 + 2, n - 1);
+  if (modelVersion >= 3) {
+    // Deux années entre lesquelles l'évolution se lit vraiment sur le graphique.
+    const readable: Array<[number, number]> = [];
+    for (let i = 0; i <= n - 3; i++) {
+      for (let j = i + 2; j < n; j++) {
+        const v = solveGI(chart, { op: 'pct-change', s, c1: i, c2: j });
+        if (v.value > 0 && v.tol <= MAX_READ_ERROR * v.value) readable.push([i, j]);
+      }
+    }
+    if (readable.length) [c1, c2] = r.pick(readable);
+  }
   const a = vs[c1]!;
   const b = vs[c2]!;
   const t = pickThreshold(r, vs, step, tol);
@@ -463,6 +527,7 @@ function lineChart(r: Rng, level: number) {
           ],
           pct,
           5,
+          1,
         ),
     t === null
       ? reject('count-above : aucun seuil net')
@@ -508,12 +573,17 @@ function scatterChart(r: Rng, level: number) {
   };
   const noiseAmp = kind === 0 ? 0.9 : level >= 5 ? 0.55 : level >= 4 ? 0.45 : 0.35;
   const points: Array<[number, number]> = [];
-  for (let i = 0; i < n; i++) {
+  const taken = new Set<string>();
+  // v3 : un point tombant sur un autre est retiré au sort (deux points superposés n'en montrent qu'un).
+  for (let tries = 0; points.length < n; tries++) {
+    if (tries > 40 * n) return reject('scatter : points superposés');
     const u = 0.05 + r.next() * 0.9;
     const noise = (r.next() - 0.5) * noiseAmp;
     const fy = kind === 0 ? 0.5 + noise : kind === 1 ? u * 0.8 + 0.1 + noise : 0.9 - u * 0.8 + noise;
     const x = Math.min(x1 - xStep / 4, Math.max(x0 + xStep / 4, q(x0 + u * (x1 - x0), x0, xStep)));
     const y = Math.min(y1 - yStep / 4, Math.max(y0 + yStep / 4, q(y0 + Math.min(0.95, Math.max(0.05, fy)) * (y1 - y0), y0, yStep)));
+    if (modelVersion >= 3 && taken.has(`${x},${y}`)) continue;
+    taken.add(`${x},${y}`);
     points.push([x, y]);
   }
   const chart: Chart = {
@@ -537,12 +607,14 @@ function scatterChart(r: Rng, level: number) {
   const rel = solveGI(chart, { op: 'corr' });
   const xt = x0 + xStep * r.int(1, 4);
   const yt = y0 + yStep * r.int(1, 5);
+  // v3 : seule l'initiale passe en minuscule, pour garder les unités (« °C », pas « °c »).
+  const axis = (s: string) => (modelVersion >= 3 ? s[0]!.toLowerCase() + s.slice(1) : s.toLowerCase());
   const fmtAxis = (v: number) => fmtN(v, Number.isInteger(v) ? 0 : 1);
   const blanks: Array<GIBlank | null> = [
     rel.invalid
       ? reject('corr : corrélation ambiguë')
       : {
-          text: `For the data shown, there is {} relationship between ${ctx.x.toLowerCase()} and ${ctx.y.toLowerCase()}.`,
+          text: `For the data shown, there is {} relationship between ${axis(ctx.x)} and ${axis(ctx.y)}.`,
           spec: { op: 'corr' },
           match: 'category',
           options: ['a negative', 'no clear', 'a positive'],
@@ -552,7 +624,7 @@ function scatterChart(r: Rng, level: number) {
           explanation: '',
         },
     exactBlank(
-      `{} of the ${n} points show ${ctx.x.toLowerCase()} greater than ${fmtAxis(xt)} and ${ctx.y.toLowerCase()} greater than ${fmtAxis(yt)}.`,
+      `{} of the ${n} points show ${axis(ctx.x)} greater than ${fmtAxis(xt)} and ${axis(ctx.y)} greater than ${fmtAxis(yt)}.`,
       { op: 'count-quadrant', x: xt, y: yt },
       chart,
       [{ v: points.filter(([x]) => x > xt).length, err: 'one-condition' }],
@@ -588,6 +660,7 @@ function pieChart(r: Rng, level: number) {
       ],
       pct,
       5,
+      1,
     ),
     ratio < 1.25
       ? null
@@ -598,6 +671,7 @@ function pieChart(r: Rng, level: number) {
           [{ v: values[j]! / values[i]! + 1, err: 'wrong-base' }],
           (x) => `${fmtN(x, Number.isInteger(x) ? 0 : 1)} times`,
           0.5,
+          0.1,
         ),
   ];
   return pickTwo(r, chart, blanks);
@@ -669,7 +743,7 @@ export function generateGIOnce(level: number, seed: number): GIQuestion | null {
   return v.ok ? q : reject(`validation : ${v.problems[0]}`);
 }
 
-/** `version` : 2 par défaut ; 1 pour rejouer à l'identique une question créée avant la correction du 4/12. */
+/** `version` : la dernière par défaut ; 1 ou 2 pour rejouer à l'identique une question déjà créée. */
 export function generateGI(level: number, seed: number, maxTries = 20, version: number = GI_VERSION): { q: GIQuestion; tries: number } | null {
   const before = modelVersion;
   modelVersion = version;

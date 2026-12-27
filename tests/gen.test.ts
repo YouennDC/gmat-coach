@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { closestFloor, generateGI, solveGI, uniqueAnswer, validateGI } from '../src/gen/gi';
+import { closestFloor, generateGI, MAX_OPTION_ERROR, solveGI, uniqueAnswer, validateGI } from '../src/gen/gi';
 import { composeGenerated, generatedSplit, genLabel, gradeGenerated, isComplete, isGenRef, parseGenRef, partsOf, partsRight, regenerate } from '../src/gen/index';
 import { checkItem, generateMSRSet, msrQuestion, type MSRSet } from '../src/gen/msr';
 import { checkMSRSet } from '../src/gen/msr-check';
@@ -221,7 +222,38 @@ describe('Graphics Interpretation — 10 000 instances', () => {
       expect(regenerate(v1.id)).toEqual(v1);
       expect(v1.blanks.some((b) => b.errors.includes('units'))).toBe(false);
     }
-    expect(generateGI(3, 1)!.q.id).toMatch(/^gen:gi:2:/);
+    expect(generateGI(3, 1)!.q.id).toMatch(/^gen:gi:3:/);
+  });
+
+  it('menus « approximately » (v3) : la bonne option est à moins de 10 % de la vraie valeur, et pas toujours au même rang', () => {
+    const ranks = [0, 0, 0, 0];
+    for (const q of all) {
+      for (const b of q.blanks.filter((x) => x.match === 'closest')) {
+        const v = solveGI(q.chart, b.spec).value;
+        expect(Math.abs(b.values[b.answer]! - v) / v, `${q.id} : ${b.options[b.answer]} pour ${v}`).toBeLessThanOrEqual(MAX_OPTION_ERROR + 1e-9);
+        ranks[b.answer]!++;
+        if (b.spec.op === 'stack-share' || b.spec.op === 'pie-share') expect(Math.max(...b.values)).toBeLessThan(100);
+      }
+    }
+    const total = ranks.reduce((s, x) => s + x, 0);
+    for (const n of ranks) expect(n / total).toBeGreaterThan(0.05);
+    expect(Math.max(...ranks) / total).toBeLessThan(0.55);
+  });
+
+  it('nuages (v3) : aucun point superposé, tous les points annoncés sont visibles', () => {
+    const scatters = all.filter((q) => q.chart.type === 'scatter');
+    expect(scatters.length).toBeGreaterThan(500);
+    for (const q of scatters) expect(new Set(q.chart.points!.map(String)).size, q.id).toBe(q.chart.points!.length);
+  });
+
+  it('versions 1 et 2 : contenu figé (empreinte calculée avec le code d’avant la v3)', () => {
+    const print = (version: number) => {
+      const h = createHash('sha256');
+      for (let i = 1; i <= 500; i++) h.update(JSON.stringify(generateGI(1 + (i % 5), seedOf(1 + (i % 5), i), 20, version)!.q));
+      return h.digest('hex').slice(0, 16);
+    };
+    expect(print(1)).toBe('359c348b0358c332');
+    expect(print(2)).toBe('73d928b730389c92');
   });
 
   it('rapide : moins de 5 ms par question en moyenne', () => {

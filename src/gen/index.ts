@@ -70,7 +70,7 @@ export function regenerate(ref: string): GeneratedQuestion {
   const g = parseGenRef(ref);
   if (!g) throw new Error(`Identifiant de question générée invalide : ${ref}`);
   const current = VERSION[g.model];
-  // GI : la version 1 (avant la correction du distracteur « units ») reste rejouable à l'identique.
+  // GI : les versions 1 et 2 restent rejouables à l'identique.
   const supported = g.model === 'gi' ? GI_SUPPORTED_VERSIONS : [current];
   if (!supported.includes(g.version)) throw new Error(`Question générée par une version antérieure du modèle (${g.version} ≠ ${current}).`);
   if (g.type === 'MSR') {
