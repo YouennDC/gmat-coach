@@ -89,6 +89,16 @@ test('Erreurs types, bloc Calcul mental, Refaire (questions ratées et variantes
 
   // Refaire : les 2 questions ratées, rejouées en séance.
   await page.getByRole('tab', { name: 'Refaire' }).tap();
+  // Erreurs du jour : à part, incluses seulement à la demande.
+  await expect(page.getByTestId('redo-all')).toHaveCount(0);
+  await expect(page.getByTestId('redo-tab')).toContainText('Mieux vaut attendre demain');
+  await page.getByTestId('redo-today').tap();
+  await expect(page.getByTestId('redo-all')).toHaveText('Refaire les 2 questions');
+  // Le lendemain, elles entrent dans la liste sans rien cocher.
+  await page.clock.setFixedTime(at('2026-12-04T18:00:00+01:00'));
+  await page.reload();
+  await page.getByRole('tab', { name: 'Refaire' }).tap();
+  await expect(page.getByTestId('redo-today')).toHaveCount(0);
   await expect(page.getByTestId('redo-all')).toHaveText('Refaire les 2 questions');
   await page.getByTestId('redo-all').tap();
   await expect(page.getByTestId('q-ref')).toHaveText('OG 620');

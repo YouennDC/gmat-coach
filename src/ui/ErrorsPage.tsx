@@ -65,7 +65,7 @@ export function ErrorsPage() {
       {tab === 'regles' && <RulesTab entries={entries} cards={extra.cards} today={today} settings={settings} onChange={() => void load()} />}
       {tab === 'fiches' && <FichesTab cards={extra.cards} today={today} settings={settings} onChange={() => void load()} />}
       {tab === 'types' &&<TypesTab entries={entries} drills={extra.drills} excluded={extra.excluded} today={today} />}
-      {tab === 'refaire' && <RedoTab entries={entries} attempts={extra.attempts} excluded={extra.excluded} settings={settings} />}
+      {tab === 'refaire' && <RedoTab entries={entries} attempts={extra.attempts} excluded={extra.excluded} settings={settings} today={today} />}
       {tab === 'carnet' && <Notebook entries={entries} onChange={(x) => setEntries((l) => l!.map((y) => (y.id === x.id ? x : y)))} />}
     </div>
   );

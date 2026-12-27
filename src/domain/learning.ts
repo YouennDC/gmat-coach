@@ -10,6 +10,7 @@
 import { TYPES, type QType, type Section } from './books.ts';
 import { addDays, compareLocal, type LocalDate } from './dates.ts';
 import type { DrillRecord } from './drills.ts';
+import type { Attempt } from './session.ts';
 import { TRAPS, type Cause, type LogEntry, type Trap } from './log.ts';
 import { DRILL_LABEL, DRILL_MODULES, type DrillModule } from '../gen/drill.ts';
 
@@ -358,3 +359,28 @@ export function diagnosticText(e: LogEntry, info: { label: string; myAnswer: str
 }
 
 export const isSunday = (weekday: number) => weekday === 7;
+
+// ---------------------------------------------------------------------------
+// « Refaire » : questions officielles ratées
+// ---------------------------------------------------------------------------
+
+/** Taille de la séance proposée en premier quand la liste est longue. */
+export const REDO_BATCH = 10;
+
+/**
+ * Questions officielles dont la dernière tentative est fausse ou devinée (hors générées et douteuses), de la
+ * plus ancienne à la plus récente. Les erreurs du jour sont à part : les refaire tout de suite teste la
+ * mémoire, pas la méthode. Même jour : ordre du livre, pour garder ensemble les questions d'un passage RC.
+ */
+export function redoList(attempts: Attempt[], excluded: Set<string>, today: LocalDate): { older: Attempt[]; todays: Attempt[] } {
+  const last = new Map<string, Attempt>();
+  for (const a of attempts) {
+    if (a.source === 'generated' || a.questionId.startsWith('gen:') || excluded.has(a.id)) continue;
+    const p = last.get(a.questionId);
+    if (!p || a.at > p.at) last.set(a.questionId, a);
+  }
+  const failed = [...last.values()]
+    .filter((a) => !a.correct || a.guessed)
+    .sort((a, b) => compareLocal(a.localDate, b.localDate) || a.ref.localeCompare(b.ref, 'fr', { numeric: true }));
+  return { older: failed.filter((a) => compareLocal(a.localDate, today) < 0), todays: failed.filter((a) => compareLocal(a.localDate, today) >= 0) };
+}

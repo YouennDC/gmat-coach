@@ -8,12 +8,14 @@ import { formatFr, type LocalDate } from '../domain/dates';
 import type { DrillRecord } from '../domain/drills';
 import {
   MIN_DRILL_ANSWERS,
+  REDO_BATCH,
   TREND_LABEL,
   VARIANT_MODULES,
   calcBlock,
   countable,
   errorTypes,
   familyLabel,
+  redoList,
   reviewCard,
   ruleCards,
   weeklyReview,
@@ -303,15 +305,10 @@ export function WeeklyReviewCard(props: { entries: LogEntry[]; drills: DrillReco
 // Refaire
 // ---------------------------------------------------------------------------
 
-export function RedoTab(props: { entries: LogEntry[]; attempts: Attempt[]; excluded: Set<string>; settings: Settings }) {
-  // Questions officielles dont la dernière tentative est fausse ou devinée (hors générées, hors douteuses).
-  const last = new Map<string, Attempt>();
-  for (const a of props.attempts) {
-    if (a.source === 'generated' || a.questionId.startsWith('gen:') || props.excluded.has(a.id)) continue;
-    const p = last.get(a.questionId);
-    if (!p || a.at > p.at) last.set(a.questionId, a);
-  }
-  const failed = [...last.values()].filter((a) => !a.correct || a.guessed).sort((a, b) => a.ref.localeCompare(b.ref, 'fr', { numeric: true }));
+export function RedoTab(props: { entries: LogEntry[]; attempts: Attempt[]; excluded: Set<string>; settings: Settings; today: LocalDate }) {
+  const [withToday, setWithToday] = useState(false);
+  const { older, todays } = redoList(props.attempts, props.excluded, props.today);
+  const failed = withToday ? [...older, ...todays] : older;
   const types = [...new Set(failed.map((a) => a.type))];
   // Variantes : modules de l'entraîneur des familles calculables, et générateurs des erreurs générées.
   const officialFamilies = new Map<string, number>();
@@ -325,12 +322,32 @@ export function RedoTab(props: { entries: LogEntry[]; attempts: Attempt[]; exclu
   return (
     <div data-testid="redo-tab">
       <section class="card">
-        <h2>Questions officielles ratées ({failed.length})</h2>
-        <p class="small muted">Dernière tentative fausse ou devinée. L’énoncé reste dans ton PDF.</p>
+        <h2>Questions officielles ratées ({older.length + todays.length})</h2>
+        <p class="small muted">Dernière tentative fausse ou devinée, de la plus ancienne à la plus récente. L’énoncé reste dans ton PDF.</p>
+        {todays.length > 0 && (
+          <div class="chips">
+            <button class={`chip-btn ${withToday ? 'on' : ''}`} aria-pressed={withToday} data-testid="redo-today" onClick={() => setWithToday(!withToday)}>
+              Inclure les erreurs du jour ({todays.length})
+            </button>
+          </div>
+        )}
         {failed.length ? (
           <>
-            <button class="btn primary wide" data-testid="redo-all" onClick={() => void startSession({ refs: failed.map((a) => a.ref), label: 'Refaire : questions ratées' })}>
-              Refaire les {failed.length} question{failed.length > 1 ? 's' : ''}
+            {failed.length > REDO_BATCH && (
+              <button
+                class="btn primary wide"
+                data-testid="redo-oldest"
+                onClick={() => void startSession({ refs: failed.slice(0, REDO_BATCH).map((a) => a.ref), label: 'Refaire : les plus anciennes' })}
+              >
+                Refaire les {REDO_BATCH} plus anciennes
+              </button>
+            )}
+            <button
+              class={`btn wide ${failed.length > REDO_BATCH ? '' : 'primary'}`}
+              data-testid="redo-all"
+              onClick={() => void startSession({ refs: failed.map((a) => a.ref), label: 'Refaire : questions ratées' })}
+            >
+              Refaire {failed.length > 1 ? `les ${failed.length} questions` : 'la question'}
             </button>
             <div class="chips">
               {types.map((t) => {
@@ -344,14 +361,14 @@ export function RedoTab(props: { entries: LogEntry[]; attempts: Attempt[]; exclu
             </div>
           </>
         ) : (
-          <p class="muted small">Aucune question ratée à refaire.</p>
+          <p class="muted small">{todays.length ? 'Rien d’ancien à refaire. Mieux vaut attendre demain pour les erreurs du jour.' : 'Aucune question ratée à refaire.'}</p>
         )}
       </section>
       <section class="card" data-testid="variants">
         <h2>Variantes générées</h2>
         <p class="small muted">
           Même notion, nouvelles données : le module de l’entraîneur pour les familles calculables, le même générateur (et le même niveau) pour les questions
-          générées. Le piège précis n’est pas encore ciblé.
+          générées. Pour viser le piège précis, utilise « Variantes par piège » plus bas.
         </p>
         <div class="chips">
           {[...officialFamilies.entries()]

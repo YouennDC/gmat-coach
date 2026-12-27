@@ -7,6 +7,7 @@ import {
   errorTypes,
   familyLabel,
   pickRules,
+  redoList,
   reviewCard,
   ruleCards,
   trendOf,
@@ -14,6 +15,7 @@ import {
   weeklyText,
   type Card,
 } from '../src/domain/learning';
+import type { Attempt } from '../src/domain/session';
 import type { DrillRecord } from '../src/domain/drills';
 import type { LogEntry } from '../src/domain/log';
 import { emptyData, mergeData } from '../src/domain/backup';
@@ -204,5 +206,40 @@ describe('Revue de la semaine et diagnostic', () => {
   it('variantes : familles calculables seulement', () => {
     expect(Object.keys(VARIANT_MODULES).sort()).toEqual(['alg', 'app', 'nb', 'pct', 'stat']);
     for (const mods of Object.values(VARIANT_MODULES)) for (const m of mods) expect(DRILL_MODULES).toContain(m);
+  });
+});
+
+describe('« Refaire » : les plus anciennes d’abord', () => {
+  const att = (id: string, ref: string, localDate: string, over: Partial<Attempt> = {}): Attempt => ({
+    id, ref, questionId: ref, sessionId: 's', at: `${localDate}T18:00:00Z`, localDate, answer: 'A', correct: false, guessed: false,
+    seconds: 100, targetSec: 120, status: 'faux', type: 'PS', diff: 'M', ...over,
+  });
+
+  it('date de la dernière tentative, puis ordre du livre ; erreurs du jour à part', () => {
+    const l = redoList(
+      [att('1', 'og:100', TODAY), att('2', 'og:900', '2026-12-01'), att('3', 'og:300', '2026-12-10'), att('4', 'og:40', '2026-12-10')],
+      new Set(),
+      TODAY,
+    );
+    expect(l.older.map((a) => a.ref)).toEqual(['og:900', 'og:40', 'og:300']);
+    expect(l.todays.map((a) => a.ref)).toEqual(['og:100']);
+  });
+
+  it('seule la dernière tentative compte ; devinée = à refaire ; générées et douteuses écartées', () => {
+    const l = redoList(
+      [
+        att('1', 'og:1', '2026-12-01'),
+        att('2', 'og:1', '2026-12-05', { correct: true, status: 'ok' }), // réussie depuis
+        att('3', 'og:2', '2026-12-01'),
+        att('4', 'og:2', '2026-12-08'), // ratée à nouveau : date du 8
+        att('5', 'og:3', '2026-12-06', { correct: true, guessed: true, status: 'hasard' }),
+        att('6', 'og:4', '2026-12-02'),
+        att('7', 'gen:ds:1:1:5', '2026-12-02', { source: 'generated', type: 'DS' }),
+      ],
+      new Set(['6']),
+      TODAY,
+    );
+    expect(l.older.map((a) => a.id)).toEqual(['5', '4']);
+    expect(l.todays).toEqual([]);
   });
 });
