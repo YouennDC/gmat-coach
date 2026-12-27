@@ -616,3 +616,29 @@ describe('VRv 239 / OG 741 : deux entrées distinctes (décision du 3/12)', () =
     expect(o).toContain('og:741');
   });
 });
+
+describe('plan reconstruit : les cours déjà faits ne reprennent pas de temps', () => {
+  const courses = ['S1-COURS-OG2', 'S1-COURS-OG5-DS', 'S2-COURS-OG3', 'S2-COURS-OG7', 'S3-COURS-OG5-TPA'];
+  const doneItems = Object.fromEntries(courses.map((id) => [id, '2026-12-08']));
+  const at = (items: Record<string, string>) => buildPlan(ctx('2026-12-28', {}, { rebaseOn: '2026-12-28', doneItems: items }));
+
+  it('ils gardent leur date et restent faits', () => {
+    const p = at(doneItems);
+    for (const id of courses) {
+      const s = p.sessions.find((x) => x.id === id)!;
+      expect(s.date, id).toBe('2026-12-08');
+      expect(p.isDone(s), id).toBe(true);
+    }
+    expect(p.late).toEqual([]);
+  });
+
+  it('le temps libéré sert à la suite du plan', () => {
+    const minutes = (p: ReturnType<typeof buildPlan>) => p.overflow.reduce((s, x) => s + x.minutes, 0);
+    expect(minutes(at(doneItems))).toBeLessThan(minutes(at({})));
+  });
+
+  it('un cours pas encore fait reste planifié', () => {
+    const s = at({}).sessions.find((x) => x.id === 'S1-COURS-OG2')!;
+    expect(compareLocal(s.date!, '2026-12-28')).toBeGreaterThanOrEqual(0);
+  });
+});

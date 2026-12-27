@@ -556,6 +556,7 @@ function scheduleSessions(
   settings: Settings,
   passageOf: Map<string, string>,
   reviewDays?: Set<LocalDate>,
+  settled: Set<PlannedSession> = new Set(),
 ): void {
   blockCounter.clear();
   const used = new Map<string, number>();
@@ -573,7 +574,7 @@ function scheduleSessions(
   let next = 0; // prochaine semaine à mettre dans la file
   const enqueue = () => {
     const w = weeks[next++]!;
-    queue.push(...sessions.filter((s) => s.week === w.id && !s.fixedDate));
+    queue.push(...sessions.filter((s) => s.week === w.id && !s.fixedDate && !settled.has(s)));
   };
   const last = weeks[weeks.length - 1]!.end;
   for (let d = weeks[0]!.start; compareLocal(d, last) <= 0; d = addDays(d, 1)) {
@@ -679,7 +680,16 @@ export function buildPlan(ctx: PlanContext): PlanResult {
   const start = compareLocal(state.rebaseOn, PLAN_START) > 0 ? state.rebaseOn : PLAN_START;
   const passageOf = new Map<string, string>();
   for (const q of ctx.catalog ?? []) for (const r of q.refs) if (r.passage) passageOf.set(r.ref, r.passage);
-  scheduleSessions(sessions, weeks, start, settings, passageOf, ctx.reviewDays);
+  // Cours et séances sans questions listées, faits avant la reconstruction : gardés à leur date, sans reprendre
+  // de temps dans le nouveau calendrier (comme les questions déjà faites, retirées par `excluded`).
+  const settled = new Set<PlannedSession>();
+  for (const s of sessions) {
+    const d = s.refs || s.fixedDate ? undefined : (state.doneItems[s.id] ?? state.doneItems[s.itemId]);
+    if (!d || compareLocal(d, state.rebaseOn) >= 0) continue;
+    s.date = d;
+    settled.add(s);
+  }
+  scheduleSessions(sessions, weeks, start, settings, passageOf, ctx.reviewDays, settled);
 
   const doneDate = (s: PlannedSession): LocalDate | null => {
     if (s.refs) {
