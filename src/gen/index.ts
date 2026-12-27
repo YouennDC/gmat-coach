@@ -1,5 +1,6 @@
 // Point d'entrée des générateurs : générer, régénérer depuis l'identifiant, corriger, nommer.
 
+import { DS_SUPPORTED_VERSIONS, DS_VERSION, generateDS } from './ds.ts';
 import { generateGI, GI_SUPPORTED_VERSIONS, GI_VERSION } from './gi4.ts';
 import { generateMSRSet, msrQuestion, MSR_SET_SIZE, MSR_SUPPORTED_VERSIONS, MSR_VERSION, type MSRSet } from './msr.ts';
 import { freshSeed } from './rng.ts';
@@ -8,9 +9,9 @@ import type { GenModel, GenResponse, GenType, GeneratedQuestion } from './types.
 
 export type { GenType, GeneratedQuestion, GenResponse } from './types.ts';
 
-export const GEN_TYPES: GenType[] = ['TA', 'GI', 'MSR'];
-export const GEN_LABEL: Record<GenType, string> = { TA: 'Table Analysis', GI: 'Graphics Interpretation', MSR: 'Multi-Source Reasoning' };
-const VERSION: Record<GenModel, number> = { ta: TA_VERSION, gi: GI_VERSION, msr: MSR_VERSION };
+export const GEN_TYPES: GenType[] = ['TA', 'GI', 'MSR', 'DS'];
+export const GEN_LABEL: Record<GenType, string> = { TA: 'Table Analysis', GI: 'Graphics Interpretation', MSR: 'Multi-Source Reasoning', DS: 'Data Sufficiency' };
+const VERSION: Record<GenModel, number> = { ta: TA_VERSION, gi: GI_VERSION, msr: MSR_VERSION, ds: DS_VERSION };
 
 export const isGenRef = (ref: string): boolean => ref.startsWith('gen:');
 
@@ -25,7 +26,7 @@ export interface GenRef {
 }
 
 export function parseGenRef(ref: string): GenRef | null {
-  const m = /^gen:(ta|gi|msr):(\d+):([1-5]):(\d+)(?::([0-2]))?$/.exec(ref);
+  const m = /^gen:(ta|gi|msr|ds):(\d+):([1-5]):(\d+)(?::([0-2]))?$/.exec(ref);
   if (!m) return null;
   const model = m[1] as GenModel;
   if ((model === 'msr') !== (m[5] !== undefined)) return null; // rang obligatoire pour MSR, interdit sinon
@@ -39,10 +40,13 @@ export function parseGenRef(ref: string): GenRef | null {
   };
 }
 
-/** Génère une nouvelle question TA ou GI (graine aléatoire) ; son identifiant permet de la rejouer. */
+/** Générateurs de questions seules (hors ensembles MSR). */
+const SINGLE = { TA: generateTA, GI: generateGI, DS: generateDS };
+
+/** Génère une nouvelle question (graine aléatoire) ; son identifiant permet de la rejouer. */
 export function generate(type: GenType, level: number, seed: number = freshSeed()): GeneratedQuestion {
   if (type === 'MSR') return msrQuestion(newSet(level, seed), 0);
-  const out = type === 'TA' ? generateTA(level, seed) : generateGI(level, seed);
+  const out = SINGLE[type](level, seed);
   if (!out) throw new Error(`Génération impossible (${type}, niveau ${level}, graine ${seed})`);
   return out.q;
 }
@@ -71,7 +75,7 @@ export function regenerate(ref: string): GeneratedQuestion {
   if (!g) throw new Error(`Identifiant de question générée invalide : ${ref}`);
   const current = VERSION[g.model];
   // Les anciennes versions de chaque modèle restent rejouables à l'identique.
-  const supported = { ta: TA_SUPPORTED_VERSIONS, gi: GI_SUPPORTED_VERSIONS, msr: MSR_SUPPORTED_VERSIONS }[g.model];
+  const supported = { ta: TA_SUPPORTED_VERSIONS, gi: GI_SUPPORTED_VERSIONS, msr: MSR_SUPPORTED_VERSIONS, ds: DS_SUPPORTED_VERSIONS }[g.model];
   if (!supported.includes(g.version)) throw new Error(`Question générée par une version antérieure du modèle (${g.version} ≠ ${current}).`);
   if (g.type === 'MSR') {
     const key = `${g.version}:${g.level}:${g.seed}`;
@@ -82,12 +86,12 @@ export function regenerate(ref: string): GeneratedQuestion {
     }
     return msrQuestion(lastSet.set, g.index!);
   }
-  const out = g.type === 'TA' ? generateTA(g.level, g.seed, 1, g.version) : generateGI(g.level, g.seed, 1, g.version);
+  const out = SINGLE[g.type](g.level, g.seed, 1, g.version);
   if (!out) throw new Error(`Question non rejouable : ${ref}`);
   return out.q;
 }
 
-/** Répartition d'une séance générée : ensembles MSR (3 questions) et questions seules (TA, GI). */
+/** Répartition d'une séance générée : ensembles MSR (3 questions) et questions seules (TA, GI, DS). */
 export function generatedSplit(types: GenType[], count: number): { sets: number; singles: number; total: number } {
   const others = types.filter((t) => t !== 'MSR').length;
   if (!types.includes('MSR')) return { sets: 0, singles: count, total: count };
@@ -100,6 +104,7 @@ export function generatedSplit(types: GenType[], count: number): { sets: number;
 function tagsOf(q: GeneratedQuestion): string[] {
   if (q.kind === 'TA') return [q.context, ...q.statements.map((s) => s.family ?? s.spec.op)];
   if (q.kind === 'GI') return [q.context, q.chart.type, ...q.blanks.map((b) => b.family ?? b.spec.op)];
+  if (q.kind === 'DS') return [q.context];
   return [q.context];
 }
 
@@ -152,6 +157,7 @@ export function gradeGenerated(q: GeneratedQuestion, r: GenResponse): boolean {
     const it = q.item;
     return it.format === 'mc' ? r.answers.length === 1 && r.answers[0] === it.answer : it.statements.every((s, i) => r.answers[i] === s.answer);
   }
+  if (q.kind === 'DS' && r.kind === 'DS') return r.answers[0] === q.answer;
   return false;
 }
 
@@ -159,6 +165,7 @@ export function gradeGenerated(q: GeneratedQuestion, r: GenResponse): boolean {
 export function partsOf(q: GeneratedQuestion): number {
   if (q.kind === 'TA') return q.statements.length;
   if (q.kind === 'GI') return q.blanks.length;
+  if (q.kind === 'DS') return 1;
   return q.item.format === 'mc' ? 1 : q.item.statements.length;
 }
 
@@ -166,6 +173,7 @@ export function partsOf(q: GeneratedQuestion): number {
 export function partsRight(q: GeneratedQuestion, r: GenResponse): number {
   if (q.kind === 'TA') return q.statements.filter((s, i) => r.answers[i] === s.answer).length;
   if (q.kind === 'GI') return q.blanks.filter((b, i) => r.answers[i] === b.answer).length;
+  if (q.kind === 'DS') return r.answers[0] === q.answer ? 1 : 0;
   if (q.item.format === 'mc') return r.answers[0] === q.item.answer ? 1 : 0;
   return q.item.statements.filter((s, i) => r.answers[i] === s.answer).length;
 }

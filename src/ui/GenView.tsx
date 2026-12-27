@@ -1,6 +1,6 @@
 import type { ComponentChildren } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { NAMED_ERRORS, type GIQuestion, type GenResponse, type GeneratedQuestion, type MSRQuestion, type MSRTab, type TAQuestion } from '../gen/types';
+import { NAMED_ERRORS, type DSQuestion, type GIQuestion, type GenResponse, type GeneratedQuestion, type MSRQuestion, type MSRTab, type TAQuestion } from '../gen/types';
 import { fmt, taLabels } from '../gen/ta';
 import { msrLabels } from '../gen/msr';
 import { ChartSvg } from './ChartSvg';
@@ -16,6 +16,7 @@ export function GenView(props: { q: GeneratedQuestion; response: GenResponse | n
   const q = props.q;
   if (q.kind === 'TA') return <TAView {...props} q={q} />;
   if (q.kind === 'GI') return <GIView {...props} q={q} />;
+  if (q.kind === 'DS') return <DSView {...props} q={q} />;
   return <MSRView {...props} q={q} />;
 }
 
@@ -339,6 +340,46 @@ function GIView({ q, response, onChange, feedback }: { q: GIQuestion; response: 
           );
         })}
       </ol>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Data Sufficiency : énoncé, deux informations, 5 options toujours dans le même ordre
+// ---------------------------------------------------------------------------
+
+function DSView({ q, response, onChange, feedback }: { q: DSQuestion; response: GenResponse | null; onChange: Update; feedback: boolean }) {
+  const chosen = response?.kind === 'DS' ? (response.answers[0] ?? null) : null;
+  return (
+    <div class="gen" data-testid="gen-ds" data-gen-id={q.id}>
+      <p data-testid="ds-stem">{q.stem}</p>
+      <ol class="ds-statements">
+        {q.statements.map((s) => (
+          <li key={s}>{s}</li>
+        ))}
+      </ol>
+      <div class="msr-options" role="radiogroup" aria-label="Answer choices">
+        {q.options.map((o, k) => {
+          const on = chosen === k;
+          const state = feedback ? (k === q.answer ? 'st-ok' : on ? 'st-ko' : '') : '';
+          return (
+            <button key={o} role="radio" aria-checked={on} disabled={feedback} class={`ans msr-opt ${on ? 'on' : ''} ${state}`} onClick={() => onChange(() => ({ kind: 'DS', answers: [k] }))}>
+              <strong>{'ABCDE'[k]}</strong> {o}
+            </button>
+          );
+        })}
+      </div>
+      {feedback && (
+        <div class="small" data-testid="gen-feedback">
+          <p>
+            <strong>{chosen === q.answer ? 'Correct' : `Incorrect — answer: ${'ABCDE'[q.answer]}`}</strong>.
+            {chosen !== null && q.errors[chosen] && <span class="muted"> Your choice: {NAMED_ERRORS[q.errors[chosen]!]}</span>}
+          </p>
+          {q.explanation.map((x) => (
+            <p key={x}>{x}</p>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

@@ -1,8 +1,8 @@
 // Questions générées par le code (V2.1). Contenu en anglais (questions, options, explications).
 // Une question générée n'est jamais stockée : on la régénère depuis son identifiant.
 
-export type GenModel = 'ta' | 'gi' | 'msr';
-export type GenType = 'TA' | 'GI' | 'MSR';
+export type GenModel = 'ta' | 'gi' | 'msr' | 'ds';
+export type GenType = 'TA' | 'GI' | 'MSR' | 'DS';
 
 /** Erreurs nommées : chaque distracteur (ou piège d'affirmation) correspond à l'une d'elles. */
 export const NAMED_ERRORS = {
@@ -46,6 +46,21 @@ export const NAMED_ERRORS = {
   'raw-not-ratio': 'Compared the raw totals without dividing.',
   'percent-not-amount': 'Compared the percents without applying them to their totals.',
   complement: 'Took the opposite: the values that do not meet the condition.',
+  // Data Sufficiency
+  'ds-two-cases': 'Stopped at the first case that works: another allowed case gives a different answer.',
+  'ds-carry-over': 'Used information from the other statement while judging this one alone.',
+  'ds-ratio-as-amount': 'Treated a ratio, a percent or a difference as if it gave the amounts themselves.',
+  'ds-ratio-enough': 'Looked for the amounts, although a ratio or a percent is enough for this question.',
+  'ds-integers': 'Forgot that the values must be positive integers (or that the question asks only for a combination): fewer cases remain than it seems.',
+  'ds-forgot-negative': 'Tested positive numbers only: negative numbers can change the answer.',
+  'ds-common-factor': 'Overlooked a shared factor: divisibility by two numbers is not always divisibility by their product.',
+  'ds-overlap-ignored': 'Counted the overlap twice, or forgot the group that does neither.',
+  'ds-no-is-sufficient': 'Forgot that a definite “no” answers the question: the statement is sufficient.',
+  'ds-missed-sufficient': 'Did not see that the statement leaves only one possible answer.',
+  'ds-one-was-enough': 'Combined the statements although one of them is sufficient alone.',
+  'ds-not-combined': 'Did not combine the statements: together they leave only one answer.',
+  'ds-redundant': 'Both statements give the same information, so together they add nothing.',
+  'ds-together-assumed': 'Assumed that two statements are always enough: together, they still allow different answers.',
   'overlooked-invariance': 'Every allowed value gives the same result, so it can be determined.',
 } as const;
 export type NamedError = keyof typeof NAMED_ERRORS;
@@ -291,10 +306,34 @@ export interface MSRQuestion {
   item: MSRItem;
 }
 
-export type GeneratedQuestion = TAQuestion | GIQuestion | MSRQuestion;
+// ---------------------------------------------------------------------------
+// Data Sufficiency
+// ---------------------------------------------------------------------------
+
+export interface DSQuestion {
+  kind: 'DS';
+  id: string;
+  level: number;
+  seed: number;
+  context: string;
+  /** Famille de question (rotation). */
+  family: string;
+  /** Données communes et question. */
+  stem: string;
+  statements: [string, string];
+  /** Les 5 options officielles, toujours dans le même ordre. */
+  options: string[];
+  answer: number;
+  errors: Array<NamedError | null>;
+  /** Un paragraphe par étape : énoncé (1), énoncé (2), puis les deux ensemble si besoin. */
+  explanation: string[];
+}
+
+export type GeneratedQuestion = TAQuestion | GIQuestion | MSRQuestion | DSQuestion;
 
 /** Réponse de l'utilisateur à une question générée (MSR : [option] ou une réponse par affirmation). */
 export type GenResponse =
   | { kind: 'TA'; answers: Array<boolean | null> }
   | { kind: 'GI'; answers: Array<number | null> }
-  | { kind: 'MSR'; answers: Array<number | boolean | null> };
+  | { kind: 'MSR'; answers: Array<number | boolean | null> }
+  | { kind: 'DS'; answers: Array<number | null> };

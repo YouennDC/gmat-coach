@@ -43,6 +43,8 @@ async function answerGenerated(page: Page, wrong = false) {
         await items.nth(i).getByRole('radio', { name: ans ? yes : no, exact: true }).tap();
       }
     }
+  } else if (q.kind === 'DS') {
+    await view.locator('.msr-options').getByRole('radio').nth(wrong ? (q.answer + 1) % 5 : q.answer).tap();
   } else {
     for (let i = 0; i < q.blanks.length; i++) {
       const b = q.blanks[i]!;
@@ -248,4 +250,25 @@ test('TA : tableau triable au toucher ; lecteur utilisable à 320 px', async ({ 
   await expect(firstHead).toHaveAttribute('aria-sort', 'ascending');
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow).toBeLessThanOrEqual(0); // le tableau défile dans son cadre, pas la page
+});
+
+test('Data Sufficiency : au choix dans les générateurs, 5 options fixes, explication en étapes, sans débordement à 320 px', async ({ page }) => {
+  await page.clock.setFixedTime(at('2026-12-02T18:00:00+01:00'));
+  await importPack(page);
+  await page.goto('./#/seance');
+  const card = page.getByTestId('generators');
+  await expect(card.getByRole('button', { name: /Data Sufficiency/ })).toHaveAttribute('aria-pressed', 'false'); // pas coché par défaut
+  for (const n of [/Table Analysis/, /Graphics Interpretation/, /Multi-Source Reasoning/, /Data Sufficiency/]) await card.getByRole('button', { name: n }).tap();
+  await card.getByRole('button', { name: '5 questions' }).tap();
+  await page.getByRole('button', { name: 'Correction immédiate' }).tap();
+  await card.getByTestId('start-generated').tap();
+  const view = page.getByTestId('gen-ds');
+  await expect(view.locator('.ds-statements > li')).toHaveCount(2);
+  await expect(view.getByRole('radio')).toHaveCount(5);
+  await page.setViewportSize({ width: 320, height: 700 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  const id = await answerGenerated(page, true);
+  expect(id).toMatch(/^gen:ds:1:1:/);
+  await expect(page.getByTestId('gen-feedback')).toContainText('Statement (1):');
+  await expect(page.getByTestId('gen-feedback')).toContainText('Your choice:');
 });

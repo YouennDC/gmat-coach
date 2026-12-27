@@ -318,7 +318,7 @@ export function RedoTab(props: { entries: LogEntry[]; attempts: Attempt[]; exclu
   for (const e of props.entries.filter(countable)) if (e.source === 'official' && VARIANT_MODULES[e.family]) officialFamilies.set(e.family, (officialFamilies.get(e.family) ?? 0) + 1);
   const genTypes = new Map<GenType, number>();
   for (const e of props.entries)
-    if (!e.doubtful && e.source === 'generated' && ['TA', 'GI', 'MSR'].includes(e.type)) {
+    if (!e.doubtful && e.source === 'generated' && ['TA', 'GI', 'MSR', 'DS'].includes(e.type)) {
       const lv = Number(/niveau (\d)/.exec(e.notion)?.[1] ?? props.settings.genLevels[e.type] ?? 1);
       genTypes.set(e.type as GenType, Math.max(genTypes.get(e.type as GenType) ?? 0, lv));
     }

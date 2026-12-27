@@ -5,6 +5,8 @@ import { generateGI, GI4_FAMILIES, gi4Disagreements } from '../src/gen/gi4';
 import { composeGenerated, generatedSplit, genLabel, gradeGenerated, isComplete, isGenRef, parseGenRef, partsOf, partsRight, regenerate } from '../src/gen/index';
 import { checkItem, generateMSRSet, MSR_PLANS_V2, msrQuestion, type MSRSet } from '../src/gen/msr';
 import { checkMSRSet } from '../src/gen/msr-check';
+import { DS_FAMILIES, DS_OPTIONS, generateDS } from '../src/gen/ds';
+import { checkDS } from '../src/gen/ds-check';
 import { refLabel } from '../src/domain/books';
 import { targetFor } from '../src/domain/session';
 import { rng } from '../src/gen/rng';
@@ -733,5 +735,80 @@ describe('séances générées : composition et chrono', () => {
     } as Attempt;
     const [e] = syncLog([], [a], () => undefined, settings);
     expect(e).toMatchObject({ source: 'generated', book: 'Générateur', section: 'DI', type: 'MSR', notion: 'Multi-Source Reasoning généré, niveau 3' });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Data Sufficiency
+// ---------------------------------------------------------------------------
+
+describe('Data Sufficiency', () => {
+  const PER_LEVEL = 1500;
+  for (const L of [1, 2, 3, 4, 5]) {
+    it(`niveau ${L} : ${PER_LEVEL} questions valides, réponses A à E équilibrées, au moins 5 familles`, () => {
+      const letters = [0, 0, 0, 0, 0];
+      const families = new Map<string, number>();
+      const seen = new Set<string>();
+      for (let i = 0; i < PER_LEVEL; i++) {
+        const g = generateDS(L, seedOf(L, i));
+        expect(g).not.toBeNull();
+        const q = g!.q;
+        letters[q.answer]!++;
+        families.set(q.family, (families.get(q.family) ?? 0) + 1);
+        seen.add(q.stem + q.statements.join('|'));
+        expect(q.options).toEqual(DS_OPTIONS);
+        expect(q.statements[0]).not.toBe(q.statements[1]);
+        // Chaque mauvaise option vient d'une étape nommée.
+        q.errors.forEach((e, k) => (k === q.answer ? expect(e).toBeNull() : expect(NAMED_ERRORS[e!]).toBeTruthy()));
+        expect(JSON.stringify(q)).not.toMatch(/undefined|NaN|null,null/);
+        if (i % 25 === 0) expect(regenerate(q.id)).toEqual(q);
+      }
+      for (const n of letters) {
+        expect(n / PER_LEVEL).toBeGreaterThan(0.12);
+        expect(n / PER_LEVEL).toBeLessThan(0.3);
+      }
+      const planned = Object.entries(DS_FAMILIES).filter(([, f]) => f.levels[0] <= L && L <= f.levels[1]).map(([k]) => k);
+      expect(planned.length).toBeGreaterThanOrEqual(5);
+      expect([...families.keys()].sort()).toEqual(planned.sort());
+      for (const n of families.values()) expect(n / PER_LEVEL).toBeLessThan(0.45);
+      expect(seen.size / PER_LEVEL).toBeGreaterThan(0.95); // peu de valeurs possibles pour les chiffres et les signes
+    }, 120_000);
+  }
+
+  it('résolveur indépendant : même réponse sur un domaine encore deux fois plus large', () => {
+    let raw = 0;
+    for (const L of [1, 2, 3, 4, 5])
+      for (let i = 0; i < 250; i++) {
+        const q = generateDS(L, seedOf(L, i))!.q;
+        expect(checkDS(q, 2), `${q.stem} (1) ${q.statements[0]} (2) ${q.statements[1]}`).toMatchObject({ ok: true });
+        if (!checkDS(generateDS(L, seedOf(L, i), 200, 1, false)!.q).ok) raw++;
+      }
+    // Sans le filtre, les désaccords (domaine trop étroit) restent rares ; avec lui, aucun n'est montré.
+    expect(raw).toBeLessThan(15);
+  }, 120_000);
+
+  it('il refuse une mauvaise réponse, un énoncé modifié ou illisible', () => {
+    let changed = 0;
+    for (let i = 0; i < 200; i++) {
+      const q = generateDS(1 + (i % 5), seedOf(3, i))!.q;
+      expect(checkDS({ ...q, answer: (q.answer + 1 + (i % 4)) % 5 }).ok).toBe(false);
+      if (!checkDS({ ...q, statements: [q.statements[1], q.statements[1]] }).ok) changed++;
+    }
+    expect(changed).toBeGreaterThan(100);
+    const q = generateDS(3, 5)!.q;
+    expect(checkDS({ ...q, statements: ['Hello.', q.statements[1]] })).toMatchObject({ ok: false, found: null });
+  });
+
+  it('correction, texte brut et séance : une seule réponse, type DS, plan inchangé', () => {
+    const q = generateDS(3, 4242)!.q;
+    expect(gradeGenerated(q, { kind: 'DS', answers: [q.answer] })).toBe(true);
+    expect(gradeGenerated(q, { kind: 'DS', answers: [(q.answer + 1) % 5] })).toBe(false);
+    expect(isComplete(q, { kind: 'DS', answers: [null] })).toBe(false);
+    expect(partsOf(q)).toBe(1);
+    expect(parseGenRef(q.id)).toMatchObject({ model: 'ds', type: 'DS', version: 1, level: 3 });
+    const refs = composeGenerated(['DS'], 10, () => 4);
+    expect(refs).toHaveLength(10);
+    const ctx = refs.map((r) => (regenerate(r) as { context: string }).context);
+    expect(ctx.filter((c, i) => i > 0 && c === ctx[i - 1]).length).toBeLessThanOrEqual(1);
   });
 });
